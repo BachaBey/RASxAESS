@@ -1,0 +1,6 @@
+{
+    // Make ssh / scp (Windows OpenSSH) available in every VS Code terminal of this project
+    "terminal.integrated.env.windows": {
+        "PATH": "${env:PATH};C:\\Windows\\System32\\OpenSSH"
+    }
+}
