@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Stop running robot nodes and start a launch file in the background, logging to /tmp/<name>.log.
+# Usage inside the container: /ws/scripts/restart.sh lidar.launch.py
+set +u  # ROS setup scripts read unset variables
+source /ws/scripts/ros_env.sh
+for pattern in ydlidar_ros2_driver_node static_transform_publisher base_bridge async_slam_toolbox_node ekf_node; do
+  pkill -f "$pattern" || true
+done
+pkill -f "launch living_map_base" || true
+sleep 2
+name="${1%%.*}"
+nohup ros2 launch living_map_base "$1" > "/tmp/$name.log" 2>&1 &
+echo "started $1, log /tmp/$name.log"

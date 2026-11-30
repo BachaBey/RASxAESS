@@ -1,0 +1,404 @@
+// Living Map - base controller (ESP32 + L298N + 2x 25GA-370 with Hall encoders)
+// The Raspberry Pi sends track speed targets over the USB serial link, the ESP32 runs one PID
+// speed loop per track and streams the encoder counts back for odometry.
+//
+// Protocol (ASCII lines, 115200 baud, '\n' or '\r' ends a line):
+//   Pi -> ESP32   V <left_mm_s> <right_mm_s>   target speed of each track (signed, mm/s)
+//                 S                            stop now
+//                 R                            reset encoder counts
+//                 G                            recalibrate the gyro bias (robot must be still)
+//                 T <tx> <ty> <ver> <128 hex>  map tile -> MAP_TILE frame on the beacon network
+//                 P <x_cm> <y_cm> <yaw_cdeg> <t_s>  Writer pose -> POSE frame on the beacon network
+//   ESP32 -> Pi   E <t_ms> <enc_left> <enc_right> <vel_left_mm_s> <vel_right_mm_s>   at 50 Hz
+//                 I <t_ms> <gx> <gy> <gz> <ax> <ay> <az>   at 50 Hz, gyro in mrad/s, accel in mm/s^2
+//                 # <text>                     status messages (IMU found / missing / calibrated)
+// The motors stop if no V command arrives for CMD_TIMEOUT_MS (Pi crashed, cable pulled).
+//
+// Calibrate COUNTS_PER_METER_LEFT/RIGHT: in RaspberryPi/serial_drive.py press 'z', push the robot
+// exactly 1 m forward by hand and read enc L and R.
+//
+// IMU: GY-521 (MPU-6050) on I2C, SDA 21, SCL 22, AD0 to GND. Mounted flat, chip Z axis up.
+// The gyro bias is measured during the first 2 s after boot: keep the robot still.
+//
+// Beacon network: MAP_TILE and POSE frames (CommandPost/MQTT_PROTOCOL.md) are broadcast with
+// ESP-NOW; the beacons relay them to PEB-Inside -> PEB-Outside -> Command Post.
+
+#include <Arduino.h>
+#include <Wire.h>
+#include <WiFi.h>
+#include <esp_now.h>
+#include <esp_wifi.h>
+
+// ---- L298N pins ----
+const int ENA = 25;  // left track PWM
+const int IN1 = 26;
+const int IN2 = 27;
+const int ENB = 14;  // right track PWM
+const int IN3 = 33;
+const int IN4 = 32;
+
+// ---- Encoder pins ----
+const int ENC_L_A = 18;
+const int ENC_L_B = 19;
+const int ENC_R_A = 16;
+const int ENC_R_B = 17;
+
+// Directions as validated with motor_test
+const bool LEFT_MOTOR_INVERT  = true;
+const bool RIGHT_MOTOR_INVERT = true;
+const bool LEFT_ENC_INVERT    = false;
+const bool RIGHT_ENC_INVERT   = true;
+
+// ---- Robot constants (CALIBRATE) ----
+const float COUNTS_PER_METER_LEFT  = 890.0;  // encoder counts per metre of track travel,
+const float COUNTS_PER_METER_RIGHT = 831.0;  // measured 2026-11-07 with a 1 m hand push
+const float MAX_SPEED_MM_S   = 500.0;   // track speed at PWM 255 on the ground
+
+// ---- Speed loop ----
+const int PWM_FREQ = 1000;
+const int PWM_RES  = 8;
+const unsigned long LOOP_MS = 20;         // 50 Hz
+const unsigned long CMD_TIMEOUT_MS = 500;
+const float KF = 255.0 / MAX_SPEED_MM_S;  // feed-forward: PWM per mm/s
+const float KP = 0.15;                    // PWM per mm/s of error
+const float KI = 0.6;                     // PWM per (mm/s * s) of accumulated error
+const float I_LIMIT = 80.0;               // max PWM contributed by the integral term
+const int PWM_MIN = 110;                  // below this the tracks do not move (L298N drop + friction)
+const float VEL_FILTER = 0.5;             // low-pass on the measured speed, 0..1
+
+// ---- IMU (MPU-6050) ----
+const int IMU_SDA = 21;
+const int IMU_SCL = 22;
+const uint8_t IMU_ADDR = 0x68;
+const float GYRO_LSB_PER_RAD_S = 65.5 * 180.0 / PI;  // +-500 deg/s range
+const float ACCEL_LSB_PER_M_S2 = 16384.0 / 9.80665;  // +-2 g range
+const int GYRO_CAL_SAMPLES = 200;                     // 2 s at 100 Hz
+
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+void pwmAttach(int pin) { ledcAttach(pin, PWM_FREQ, PWM_RES); }
+void pwmWrite(int pin, int duty) { ledcWrite(pin, duty); }
+#else
+int pwmChannel(int pin) { return pin == ENA ? 0 : 1; }
+void pwmAttach(int pin) {
+  ledcSetup(pwmChannel(pin), PWM_FREQ, PWM_RES);
+  ledcAttachPin(pin, pwmChannel(pin));
+}
+void pwmWrite(int pin, int duty) { ledcWrite(pwmChannel(pin), duty); }
+#endif
+
+volatile long encLeft = 0;
+volatile long encRight = 0;
+
+void IRAM_ATTR isrLeft() {
+  long step = (digitalRead(ENC_L_A) == digitalRead(ENC_L_B)) ? 1 : -1;
+  encLeft += LEFT_ENC_INVERT ? -step : step;
+}
+
+void IRAM_ATTR isrRight() {
+  long step = (digitalRead(ENC_R_A) == digitalRead(ENC_R_B)) ? 1 : -1;
+  encRight += RIGHT_ENC_INVERT ? -step : step;
+}
+
+struct Track {
+  int pwmPin, inA, inB;
+  bool invert;
+  float countsPerMeter;
+  float target;    // mm/s
+  float velocity;  // mm/s, filtered
+  float integral;
+  long lastCount;
+};
+
+Track left  = {ENA, IN1, IN2, LEFT_MOTOR_INVERT, COUNTS_PER_METER_LEFT, 0, 0, 0, 0};
+Track right = {ENB, IN3, IN4, RIGHT_MOTOR_INVERT, COUNTS_PER_METER_RIGHT, 0, 0, 0, 0};
+
+bool imuOk = false;
+float gyroBias[3] = {0, 0, 0};  // raw LSB
+
+unsigned long lastCmd = 0;
+unsigned long lastLoop = 0;
+char line[200];  // a map tile line is about 150 characters
+int lineLen = 0;
+
+void setMotor(const Track &t, int pwm) {
+  if (t.invert) pwm = -pwm;
+  pwm = constrain(pwm, -255, 255);
+  digitalWrite(t.inA, pwm > 0 ? HIGH : LOW);
+  digitalWrite(t.inB, pwm < 0 ? HIGH : LOW);
+  pwmWrite(t.pwmPin, abs(pwm));
+}
+
+void readCounts(long &l, long &r) {
+  noInterrupts();
+  l = encLeft;
+  r = encRight;
+  interrupts();
+}
+
+void updateTrack(Track &t, long count, float dt) {
+  float measured = (count - t.lastCount) / t.countsPerMeter * 1000.0 / dt;
+  t.lastCount = count;
+  t.velocity += VEL_FILTER * (measured - t.velocity);
+
+  if (t.target == 0) {
+    t.integral = 0;
+    setMotor(t, 0);
+    return;
+  }
+
+  float error = t.target - t.velocity;
+  t.integral = constrain(t.integral + KI * error * dt, -I_LIMIT, I_LIMIT);
+  float pwm = KF * t.target + KP * error + t.integral;
+
+  // Deadband: never ask for less than the PWM that actually moves the track
+  if (fabs(pwm) < PWM_MIN) pwm = (t.target > 0 ? PWM_MIN : -PWM_MIN);
+  setMotor(t, (int)pwm);
+}
+
+void imuWrite(uint8_t reg, uint8_t value) {
+  Wire.beginTransmission(IMU_ADDR);
+  Wire.write(reg);
+  Wire.write(value);
+  Wire.endTransmission();
+}
+
+// Reads accel[3] and gyro[3] as raw signed values; false if the I2C transfer failed
+bool imuRead(int16_t accel[3], int16_t gyro[3]) {
+  Wire.beginTransmission(IMU_ADDR);
+  Wire.write(0x3B);  // ACCEL_XOUT_H, followed by temperature and gyro
+  if (Wire.endTransmission(false) != 0) return false;
+  if (Wire.requestFrom(IMU_ADDR, (uint8_t)14) != 14) return false;
+  uint8_t b[14];
+  for (int i = 0; i < 14; i++) b[i] = Wire.read();
+  for (int i = 0; i < 3; i++) {
+    accel[i] = (int16_t)(b[2 * i] << 8 | b[2 * i + 1]);
+    gyro[i]  = (int16_t)(b[8 + 2 * i] << 8 | b[9 + 2 * i]);
+  }
+  return true;
+}
+
+void calibrateGyro() {
+  long sum[3] = {0, 0, 0};
+  int n = 0;
+  int16_t a[3], g[3];
+  for (int i = 0; i < GYRO_CAL_SAMPLES; i++) {
+    if (imuRead(a, g)) {
+      for (int k = 0; k < 3; k++) sum[k] += g[k];
+      n++;
+    }
+    delay(10);
+  }
+  if (n == 0) {
+    imuOk = false;
+    Serial.println("# imu read failed during calibration");
+    return;
+  }
+  for (int k = 0; k < 3; k++) gyroBias[k] = (float)sum[k] / n;
+  Serial.printf("# gyro calibrated, bias %.1f %.1f %.1f LSB\n", gyroBias[0], gyroBias[1], gyroBias[2]);
+}
+
+void imuSetup() {
+  Wire.begin(IMU_SDA, IMU_SCL, 400000);
+  Wire.beginTransmission(IMU_ADDR);
+  Wire.write(0x75);  // WHO_AM_I
+  if (Wire.endTransmission(false) != 0 || Wire.requestFrom(IMU_ADDR, (uint8_t)1) != 1) {
+    Serial.println("# imu missing: check SDA 21, SCL 22, 3.3 V, GND, AD0 to GND");
+    return;
+  }
+  uint8_t who = Wire.read();  // 0x68 on a genuine MPU-6050, clones answer 0x70/0x72/0x98
+  imuWrite(0x6B, 0x01);       // PWR_MGMT_1: wake up, clock from the X gyro
+  delay(50);
+  imuWrite(0x1A, 0x03);       // CONFIG: 44 Hz low-pass, filters motor vibration
+  imuWrite(0x1B, 0x08);       // GYRO_CONFIG: +-500 deg/s
+  imuWrite(0x1C, 0x00);       // ACCEL_CONFIG: +-2 g
+  imuOk = true;
+  Serial.printf("# imu found, WHO_AM_I=0x%02X, keep the robot still\n", who);
+  calibrateGyro();
+}
+
+void sendImu(unsigned long now) {
+  int16_t a[3], g[3];
+  if (!imuOk || !imuRead(a, g)) return;
+  Serial.printf("I %lu %d %d %d %d %d %d\n", now,
+                (int)((g[0] - gyroBias[0]) / GYRO_LSB_PER_RAD_S * 1000),
+                (int)((g[1] - gyroBias[1]) / GYRO_LSB_PER_RAD_S * 1000),
+                (int)((g[2] - gyroBias[2]) / GYRO_LSB_PER_RAD_S * 1000),
+                (int)(a[0] / ACCEL_LSB_PER_M_S2 * 1000),
+                (int)(a[1] / ACCEL_LSB_PER_M_S2 * 1000),
+                (int)(a[2] / ACCEL_LSB_PER_M_S2 * 1000));
+}
+
+void stopAll() {
+  left.target = right.target = 0;
+  left.integral = right.integral = 0;
+  setMotor(left, 0);
+  setMotor(right, 0);
+}
+
+// ---- Beacon network (ESP-NOW) ----
+const uint8_t WRITER_ID = 1;         // Origin_id of this Writer
+const uint8_t ESPNOW_CHANNEL = 1;    // must be the beacons' channel (beacon firmware)
+const uint8_t FRAME_TTL = 8;         // hops before a frame is dropped
+const uint8_t FRAME_MAP_TILE = 0x05;
+const uint8_t FRAME_POSE = 0x06;
+const uint8_t BROADCAST[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+bool espnowOk = false;
+uint16_t msgId = 0;
+unsigned long framesSent = 0, framesFailed = 0, lastStats = 0;
+
+void espnowSetup() {
+  WiFi.mode(WIFI_STA);
+  WiFi.disconnect();
+  esp_wifi_set_channel(ESPNOW_CHANNEL, WIFI_SECOND_CHAN_NONE);
+  if (esp_now_init() != ESP_OK) {
+    Serial.println("# espnow init failed");
+    return;
+  }
+  esp_now_peer_info_t peer = {};
+  memcpy(peer.peer_addr, BROADCAST, 6);
+  peer.channel = ESPNOW_CHANNEL;
+  peer.encrypt = false;
+  espnowOk = esp_now_add_peer(&peer) == ESP_OK;
+  Serial.printf("# espnow %s on channel %d\n", espnowOk ? "ready" : "peer failed", ESPNOW_CHANNEL);
+}
+
+// Fills the common header (Origin_id, Msg_id, TTL) and the XOR checksum, then broadcasts
+void sendFrame(uint8_t *frame, size_t len) {
+  frame[1] = WRITER_ID;
+  msgId++;
+  frame[2] = msgId & 0xFF;
+  frame[3] = msgId >> 8;
+  frame[4] = FRAME_TTL;
+  uint8_t sum = 0;
+  for (size_t k = 0; k < len - 1; k++) sum ^= frame[k];
+  frame[len - 1] = sum;
+  if (espnowOk && esp_now_send(BROADCAST, frame, len) == ESP_OK) framesSent++;
+  else framesFailed++;
+}
+
+int hexValue(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+// "T tx ty ver <128 hex>" -> MAP_TILE frame, 73 bytes
+void sendTile(char *s) {
+  int tx, ty, ver;
+  char hex[129];
+  if (sscanf(s + 1, "%d %d %d %128s", &tx, &ty, &ver, hex) != 4 || strlen(hex) != 128) return;
+  uint8_t frame[73];
+  frame[0] = FRAME_MAP_TILE;
+  frame[5] = (int8_t)tx;
+  frame[6] = (int8_t)ty;
+  frame[7] = ver;
+  for (int k = 0; k < 64; k++) {
+    int hi = hexValue(hex[2 * k]), lo = hexValue(hex[2 * k + 1]);
+    if (hi < 0 || lo < 0) return;
+    frame[8 + k] = hi << 4 | lo;
+  }
+  sendFrame(frame, sizeof(frame));
+}
+
+// "P x_cm y_cm yaw_cdeg t_s" -> POSE frame, 14 bytes, little-endian
+void sendPose(char *s) {
+  int x, y, yaw, t;
+  if (sscanf(s + 1, "%d %d %d %d", &x, &y, &yaw, &t) != 4) return;
+  uint8_t frame[14];
+  frame[0] = FRAME_POSE;
+  int16_t values[3] = {(int16_t)x, (int16_t)y, (int16_t)yaw};
+  memcpy(frame + 5, values, 6);
+  uint16_t ts = t;
+  memcpy(frame + 11, &ts, 2);
+  sendFrame(frame, sizeof(frame));
+}
+
+void handleLine(char *s) {
+  int l, r;
+  if (s[0] == 'V' && sscanf(s + 1, "%d %d", &l, &r) == 2) {
+    left.target  = constrain(l, -MAX_SPEED_MM_S, MAX_SPEED_MM_S);
+    right.target = constrain(r, -MAX_SPEED_MM_S, MAX_SPEED_MM_S);
+    lastCmd = millis();
+  } else if (s[0] == 'S') {
+    stopAll();
+  } else if (s[0] == 'R') {
+    noInterrupts();
+    encLeft = encRight = 0;
+    interrupts();
+    left.lastCount = right.lastCount = 0;
+  } else if (s[0] == 'G' && imuOk) {
+    stopAll();
+    calibrateGyro();
+  } else if (s[0] == 'T') {
+    sendTile(s);
+  } else if (s[0] == 'P') {
+    sendPose(s);
+  }
+}
+
+void readSerial() {
+  while (Serial.available()) {
+    char c = Serial.read();
+    if (c == '\n' || c == '\r') {
+      if (lineLen > 0) {
+        line[lineLen] = '\0';
+        handleLine(line);
+        lineLen = 0;
+      }
+    } else if (lineLen < (int)sizeof(line) - 1) {
+      line[lineLen++] = c;
+    } else {
+      lineLen = 0;  // overlong garbage, drop it
+    }
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+
+  pinMode(IN1, OUTPUT);
+  pinMode(IN2, OUTPUT);
+  pinMode(IN3, OUTPUT);
+  pinMode(IN4, OUTPUT);
+  pwmAttach(ENA);
+  pwmAttach(ENB);
+  stopAll();
+
+  pinMode(ENC_L_A, INPUT_PULLUP);
+  pinMode(ENC_L_B, INPUT_PULLUP);
+  pinMode(ENC_R_A, INPUT_PULLUP);
+  pinMode(ENC_R_B, INPUT_PULLUP);
+  attachInterrupt(digitalPinToInterrupt(ENC_L_A), isrLeft, CHANGE);
+  attachInterrupt(digitalPinToInterrupt(ENC_R_A), isrRight, CHANGE);
+
+  imuSetup();
+  espnowSetup();
+  lastLoop = millis();
+}
+
+void loop() {
+  readSerial();
+
+  unsigned long now = millis();
+  if (now - lastLoop < LOOP_MS) return;
+  float dt = (now - lastLoop) / 1000.0;
+  lastLoop = now;
+
+  if (now - lastCmd > CMD_TIMEOUT_MS) {
+    left.target = right.target = 0;
+  }
+
+  long l, r;
+  readCounts(l, r);
+  updateTrack(left, l, dt);
+  updateTrack(right, r, dt);
+
+  Serial.printf("E %lu %ld %ld %d %d\n", now, l, r, (int)left.velocity, (int)right.velocity);
+  sendImu(now);
+
+  if (now - lastStats > 10000 && framesSent + framesFailed > 0) {
+    lastStats = now;
+    Serial.printf("# espnow frames sent %lu, failed %lu\n", framesSent, framesFailed);
+  }
+}

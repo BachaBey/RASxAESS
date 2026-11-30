@@ -1,0 +1,168 @@
+# Living Map — TSYP 14.0 RAS × AESS Technical Challenge
+
+Context for Claude Code (read automatically when this repository is opened). Written 2026-11-30
+from the working sessions on the original PC; keep it updated as the project moves on.
+
+## The project
+
+IEEE RAS × AESS Tunisia challenge "The Living Map: Spatial Memory for Emergency Robots" (TSYP14).
+Our team qualified for the **final phase: deadline 2026-12-01**. Final scoring: physical prototype
+15 pts, pitch + Q&A 8 (5 min pitch, 2 min Q&A, English), quality of solutions 8, technologies 5,
+architecture 5, user manual 4, GitHub repo 5. Challenge rule: **no direct link between the robots
+and the Command Post; everything goes through the Outside Network Area (ONA)**.
+
+Our solution (Phase 1 report "Living Map: A Writer/Executor Robot System with Beacon-Relay Spatial
+Memory for GPS-Denied Search and Rescue"), environment: Urban Search & Rescue, ground floor:
+- **Writer** robot explores autonomously (frontiers), detects victims (alive / unresponsive), fire,
+  gas, and drops **ESP-NOW beacons** at each event and where the link to the last beacon weakens
+  (RSSI < about −80 dBm). Each beacon frame holds the path from the previous beacon as FORWARD/TURN
+  primitives, so the beacon chain is both a radio relay and a recorded trail.
+- **PEB** (Paired Entry Beacon) at the entrance: PEB-Inside (origin (0,0) of the local frame, stores
+  every event frame, briefs Executors) + PEB-Outside (GPS + 4G/WiFi, converts positions to GPS,
+  talks to the Command Post through an MQTT broker). Linked by a UART cable.
+- **Command Post**: operator station, live map, dispatches Executors with a GO_TRIGGER.
+- **Executors** (all identical, per the user's latest decision): briefed at the PEB, follow the
+  beacon trail to an event, act, set Event_state to done.
+- Frame translation (report §8): chain primitives → rotate by ψ (heading from east, magnetometer at
+  the entrance) → flat-earth offset from the PEB GPS fix.
+
+The teammate split: **the user owns robot navigation (Writer) and the Command Post**; a teammate has
+the beacon / ESP-NOW network firmware and the PEB (not in this repository yet).
+
+## Repository layout
+
+```
+3D/                     SolidWorks parts/assemblies + STL/3MF print files (chassis, tracks, beacon magazine, PEB stack)
+Beacon_Deposit/         stepper.py: 28BYJ-48 test for the beacon magazine (Raspberry Pi GPIO 17,18,27,22)
+Full Code/
+  Computer Vision/      victim_fire_demo.py (YOLOv8n-pose victims + liveness, HSV/YCrCb fire), weights
+  Firmware/             ESP32 sketches (PlatformIO and Arduino IDE): base_controller (robot), motor_test
+  platformio.ini        envs base_controller / motor_test; Firmware/tools/select_sketch.py picks the folder
+  RaspberryPi/          serial_drive.py (keyboard driving / tests, no ROS), udev rules
+  ROS2/                 living_map_base package + docker/ (ROS 2 Jazzy image) + scripts/ (helpers run in the container)
+  CommandPost/          React + Vite web app (3D live map, GPS map, dispatch popup) + MQTT_PROTOCOL.md
+  deploy.sh             push RaspberryPi/ and ROS2/ to the robot over SSH
+```
+
+## Robot hardware (validated on the bench)
+
+- Tracked 3D-printed chassis, 2 × 25GA-370 12 V gear motors with Hall encoders, **L298N** driver
+  (screw terminals VMS / GND / 5V, header ENA IN1 IN2 IN3 IN4 ENB GND 5V, **5V_EN jumper on**).
+- **ESP32 pins**: ENA 25, IN1 26, IN2 27, IN3 33, IN4 32, ENB 14; encoders left A/B 18/19, right
+  A/B 16/17 (encoders powered at 3.3 V). **Both motors inverted in software, right encoder inverted.**
+- **IMU GY-521 (MPU-6050)** on ESP32 I2C SDA 21 / SCL 22, AD0 to GND, mounted flat Z-up. No
+  magnetometer: to get north/ψ add a **GY-271 (QMC5883L/HMC5883L)** on the same I2C bus (recommended,
+  not bought yet), away from motors; calibrate hard/soft iron; Tunisia declination about +3–4° E.
+- **LiDAR YDLIDAR G4** (model code 5, fw 2.33, 230400 baud), USB CP2102. Under-powered on Pi USB
+  (about 5 Hz instead of 7, checksum errors with both cables on the Pi): needs its power socket on a
+  separate 5 V ≥ 1 A. The user may mount it slightly behind the robot centre: then set the real
+  offset in `ROS2/src/living_map_base/launch/lidar.launch.py` (static TF, currently x 0, z 0.15).
+- **Raspberry Pi 4 (4 GB)**, Raspberry Pi OS 64-bit (Debian 13 trixie), user `tsyp`, hostname `tsyp`,
+  last seen at **192.168.1.22** (MAC d8:3a:dd:fd:be:eb; `tsyp14.local` does not resolve). ESP32
+  connects to the Pi by USB.
+- Calibration: counts per metre **left 890, right 831** (1 m hand push). Still placeholders:
+  track width 0.20 m, robot footprint 30 × 26 cm, LiDAR position, speed PID gains.
+- Power lessons (long debugging): a 12 V **100 mA** adapter cannot drive the motors; a 3S BMS wired
+  wrong (B+ seeing 6 V) kept cutting the output. Check supply current and BMS (wake it by touching
+  B− to P− with no load) before suspecting code. Bench supply should be 12 V ≥ 3 A or the 3S pack.
+- Known mechanical issue: the **right track is much harder to turn by hand** (friction: track tension,
+  idlers, sprocket rubbing or gearbox), so it runs about 4× slower than the left. Fix mechanically.
+
+## Software status
+
+**ESP32 `Firmware/base_controller`** (PlatformIO env `base_controller`, core 2.0.17): per-track PID
+speed loop (feed-forward + PI, deadband PWM_MIN 110), 500 ms command watchdog, encoders, MPU-6050 at
+50 Hz with 2 s gyro calibration at boot. Serial 115200 protocol:
+`V <l_mm_s> <r_mm_s>`, `S`, `R`, `G` in; `E <t> <encL> <encR> <vL> <vR>`, `I <t> <gx gy gz mrad/s> <ax ay az mm/s²>`,
+`# status` out. Also `T` (map tile) / `P` (pose) lines → **MAP_TILE (0x05) / POSE (0x06) ESP-NOW
+broadcast frames** on Wi-Fi channel 1, TTL 8 (built, compiled, **not yet tested on hardware**).
+
+**Raspberry Pi** (`~/living_map`, venv `.venv` with pyserial): `RaspberryPi/serial_drive.py` drives
+the robot by keyboard, **AZERTY keys: z forward, s back, q left, d right, space stop, +/- speed,
+r zero, c recalibrate gyro, x quit**; `--test` (direction test), `--imu`. Heading is displayed
+compass-style (right = +, −180..180) — only the display; internal yaw stays CCW-positive (ROS).
+The script and the ROS bridge **reset the ESP32 through RTS when they connect** (after a Pi boot the
+ESP32 can stay silent until reset). udev rules give **/dev/esp32 (USB port 1-1.4) and /dev/lidar
+(port 1-1.2)**: both CP2102 with the same serial number, so keep each cable in its port. Only one
+program may open /dev/esp32 at a time (two readers = garbage that looks like a baud problem).
+
+**ROS 2 Jazzy in Docker** on the Pi (Pi OS has no ROS packages): `ROS2/docker` (compose, image
+`living_map_ros:jazzy` with slam_toolbox, robot_localization, navigation2, YDLIDAR SDK + driver),
+container `living_map_ros`, `/ws` = `~/living_map/ROS2`, starts at boot (`restart: unless-stopped`,
+`command: sleep infinity` for now — **requirement: the robot must work with no WiFi**, so the final
+step is launching the robot at boot). Package `living_map_base`:
+- `base_bridge`: /cmd_vel → V lines, E/I lines → /odom, /imu; reconnects to the ESP32 by itself;
+  forwards /esp32_tx lines (map tiles) to the ESP32.
+- EKF (`config/ekf.yaml`): forward speed from encoders, turn rate from the gyro (tracks skid).
+- `slam_toolbox` (`config/slam_toolbox.yaml`, transform_timeout 0.5 s fixed Nav2 TF extrapolation).
+- Nav2 (`config/nav2.yaml`: Regulated Pure Pursuit with rotate-in-place, 0.2 m/s) and
+  `frontier_explorer` (nearest reachable frontier by BFS along the floor, clearance 0.15 m,
+  min goal 0.5 m, blacklists failed/reached goals, returns to the PEB when done).
+- `map_tiler`: SLAM map → 0.8 m tiles (16×16 cells of 5 cm, 2 bits/cell), changed tiles nearest
+  first at 5/s + slow refresh, pose at 2 Hz → /esp32_tx. Encoding verified against the Command Post
+  decoder (0 mismatches).
+- Launch files: `robot.launch.py` (base, EKF, LiDAR, SLAM, map tiler), `lidar.launch.py`,
+  `navigation.launch.py`, `writer_explore.launch.py` (everything + Nav2 + explorer).
+- Helpers in the container: `/ws/scripts/restart.sh <launch>`, `topic_rates.sh`, `log.sh`,
+  `save_map.py`, `save_scan.py`, `scan_check.py`.
+
+Tested on hardware: Pi→ESP32 link, motor directions, encoders, IMU, LiDAR, SLAM map, Nav2 + explorer
+**dry run only** (no motor power then). Open issue: in the dry run Nav2 logged "Failed to make
+progress" yet the explorer got "Frontier reached" and declared exploration complete — investigate
+before trusting autonomy with live motors.
+
+**Command Post (`Full Code/CommandPost`)**: React 18 + Vite, three.js 3D view, react-leaflet GPS map,
+MQTT over WebSockets (mqtt.js). Responsive (laptop / tablet / phone, tested at 390 px). Features:
+3D site map built live from MAP_TILE messages (walls extruded, floor, PEB, Writer pose, beacon
+trail, info card per event); GPS map; **popup + beep for each new event, operator clicks OK to send
+an Executor** (any idle one); event list by urgency; robots (battery, Explore/Repair/Take over);
+alerts (beacon lost 3 min, robot silent 30 s / down, PEB-Inside / PEB-Outside offline); log; demo
+mode (`?demo` in the URL) simulating PEB-Outside with a hidden floor plan. All communication is in
+one layer, `src/lib/site.js` (PEB-Outside has WiFi via its 4G module; the broker is not chosen yet,
+it is a setting in the UI). **`MQTT_PROTOCOL.md` is the contract for the teammate's PEB firmware**
+(topics peb/online/event/map/pose/status/order, and the MAP_TILE/POSE frame layout).
+
+## Working with the robot from a PC
+
+- SSH: `ssh robot` (alias in `~/.ssh/config`, key auth). **A new PC needs its own SSH key** installed
+  on the Pi (`ssh-keygen -t ed25519`, then append the `.pub` to `~/.ssh/authorized_keys` on the Pi)
+  and the alias:
+  ```
+  Host robot
+    HostName 192.168.1.22
+    User tsyp
+    IdentityFile ~/.ssh/id_ed25519
+  ```
+  If the Pi IP changed: ping-sweep the subnet and look for MAC `d8-3a-dd-…` in `arp -a`.
+- On Windows the OpenSSH folder may be missing from PATH in PowerShell: `.vscode/settings.json` in
+  `Full Code` adds `C:\Windows\System32\OpenSSH` for VS Code terminals. PowerShell does not accept
+  `&&` or `source` — those commands are typed **after** `ssh robot`, on the Pi.
+- Deploy Pi code: `./deploy.sh` (Git Bash, from `Full Code`). Flash the ESP32 **through the Pi**:
+  `Firmware/tools/flash_via_pi.sh [env]` (builds on the PC, esptool on the Pi). Nothing else may hold
+  /dev/esp32 while flashing.
+- ROS in the container: `ssh robot "sg docker -c 'docker exec living_map_ros /ws/scripts/restart.sh robot.launch.py'"`;
+  after code changes `colcon build --symlink-install` in `/ws` inside the container.
+- Command Post: `cd "Full Code/CommandPost" && npm install && npm run dev`, open
+  `http://localhost:5173/?demo`.
+
+## Decisions taken by the user (do not re-ask)
+
+- Interface in **React**, responsive everywhere; live **3D** map built as the Writer explores.
+- Map path: **Writer → beacons (ESP-NOW tiles) → PEB → Command Post**, real time.
+- **Executors are identical**; dispatch = popup, operator gives the OK.
+- AZERTY driving keys; compass-style heading display (right = +).
+- Calibration and PID tuning postponed to the end; navigation/LiDAR/Command Post first.
+
+## Next steps (as of 2026-11-30)
+
+1. Hardware test of ESP-NOW tile broadcasting (`# espnow ready on channel 1`, frames sent rising);
+   optionally a second ESP32 as a listener.
+2. Teammate: beacons relay 0x05/0x06 without storing; PEB-Outside publishes per MQTT_PROTOCOL.md.
+3. Fix the right track friction; give the LiDAR its own 5 V; measure footprint, LiDAR offset, track
+   width; tune the speed PID; then the first real autonomous exploration (check the "false reached"
+   issue first).
+4. Add the GY-271 magnetometer for ψ (ORIGIN frame).
+5. Launch the robot stack at boot (no WiFi needed).
+6. Command Post extras proposed: order acknowledgement from PEB-Outside, targeted repair/take-over,
+   Writer beacon budget (10 beacons, keep 2 for events), robot position by last beacon, rescuer
+   report (victims with GPS).
