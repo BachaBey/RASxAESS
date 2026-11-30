@@ -29,3 +29,7 @@ Full Code/scan.png
 Thumbs.db
 desktop.ini
 .DS_Store
+
+# Pretrained YOLO weights: Ultralytics downloads them automatically on first use
+# (internet needed once); too large for this connection's GitHub uploads.
+*.pt
