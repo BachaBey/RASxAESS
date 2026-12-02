@@ -13,7 +13,7 @@
         },
         {
             "label": "Robot: drive with the keyboard",
-            "detail": "Click in this terminal, then: i forward, comma back, k stop, j/l turn, q/z faster/slower",
+            "detail": "Click in this terminal, then: z forward, s back, q left, d right, space stop, x quit",
             "type": "process",
             "command": "C:\\Windows\\System32\\OpenSSH\\ssh.exe",
             "args": ["-t", "robot", "bash ~/living_map/RaspberryPi/drive_ros.sh"],
