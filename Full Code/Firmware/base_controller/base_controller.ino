@@ -64,6 +64,9 @@ const float KP = 0.15;                    // PWM per mm/s of error
 const float KI = 0.6;                     // PWM per (mm/s * s) of accumulated error
 const float I_LIMIT = 80.0;               // max PWM contributed by the integral term
 const int PWM_MIN = 110;                  // below this the tracks do not move (L298N drop + friction)
+// Turning in place makes both tracks skid sideways: on the heavy robot it needs far more power
+// than driving straight, so opposite track commands get a much higher floor.
+const int TURN_PWM_MIN = 220;
 const float VEL_FILTER = 0.5;             // low-pass on the measured speed, 0..1
 
 // ---- IMU (MPU-6050) ----
@@ -135,6 +138,8 @@ void readCounts(long &l, long &r) {
   interrupts();
 }
 
+bool turningInPlace = false;  // tracks commanded in opposite directions (set each loop)
+
 void updateTrack(Track &t, long count, float dt) {
   float measured = (count - t.lastCount) / t.countsPerMeter * 1000.0 / dt;
   t.lastCount = count;
@@ -151,7 +156,8 @@ void updateTrack(Track &t, long count, float dt) {
   float pwm = KF * t.target + KP * error + t.integral;
 
   // Deadband: never ask for less than the PWM that actually moves the track
-  if (fabs(pwm) < PWM_MIN) pwm = (t.target > 0 ? PWM_MIN : -PWM_MIN);
+  int floorPwm = turningInPlace ? TURN_PWM_MIN : PWM_MIN;
+  if (fabs(pwm) < floorPwm) pwm = (t.target > 0 ? floorPwm : -floorPwm);
   setMotor(t, (int)pwm);
 }
 
@@ -391,6 +397,7 @@ void loop() {
 
   long l, r;
   readCounts(l, r);
+  turningInPlace = left.target * right.target < 0;
   updateTrack(left, l, dt);
   updateTrack(right, r, dt);
 
