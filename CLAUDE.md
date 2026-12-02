@@ -72,8 +72,12 @@ Full Code/
   until this is fixed mechanically: lower-rpm (150–200 rpm) 25GA-370 for 3–4× torque, less lateral grip
   (harder/smoother track surface, shorter contact patch), BTS7960 instead of the L298N, less weight.
   The earlier right-track friction looks fixed (straight driving is balanced).
-- IMU currently disconnected after the rewiring (`# imu missing`): the EKF now also fuses the encoder
-  turn rate so heading still works; reconnect the GY-521 for accurate turns.
+- IMU currently disconnected after the rewiring (`# imu missing`). The EKF uses the gyro only for
+  heading: fusing the encoder turn rate made straight driving read as a 22° turn and smeared the map.
+- **Tracks slip ~40 %** on the floor (54 cm of track for 31 cm of real travel), so encoder distance
+  over-estimates. Speed loop recalibrated for the assembled robot (MAX_SPEED 300 mm/s at PWM 255,
+  PWM_MIN 170, I_LIMIT 150). SLAM tuned to trust scan matching (scan every 0.1 m, search 1.0 m):
+  driving straight at 0.15 m/s with `/ws/scripts/drive_moves.py 0.15 3.0 2` gives a clean room map.
 
 ## Software status
 
