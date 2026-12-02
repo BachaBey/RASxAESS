@@ -137,9 +137,13 @@ it is a setting in the UI). **`MQTT_PROTOCOL.md` is the contract for the teammat
 - Wi-Fi: the Pi joins whichever saved network is in range (home, university, phone hotspot), highest
   priority first (NetworkManager). Save a network with `sudo bash ~/living_map/RaspberryPi/wifi/add_wifi.sh`
   (asks SSID, password hidden, priority; password, eduroam-style username + password, or open). Networks:
-  home Wi-Fi, university `EVENT_SMU`, phone hotspot `BachaBey`. Passwords live only
+  home `TOPNET_55C0` (priority 30), university `EVENT_SMU` (20), phone hotspot
+  **`BachBey`** (10; spelled without the second a). All three are saved on the Pi. Passwords live only
   on the Pi. The script enables mDNS, so `ssh robot-mdns` (HostName `tsyp.local`) works on any network
   that allows mDNS; on a phone hotspot the Pi's IP is also listed in the hotspot's connected devices.
+  Verified 2026-12-02 on the iPhone hotspot: Pi at 172.20.10.3, `ssh robot-mdns` works. `ssh robot`
+  (fixed 192.168.1.22) only works on the home network. The Pi does not leave a connected network for a
+  higher-priority one: to move it, `sudo nmcli connection up <profile>` (it drops the SSH session).
 - On Windows the OpenSSH folder may be missing from PATH in PowerShell: `.vscode/settings.json` in
   `Full Code` adds `C:\Windows\System32\OpenSSH` for VS Code terminals. PowerShell does not accept
   `&&` or `source` — those commands are typed **after** `ssh robot`, on the Pi.
