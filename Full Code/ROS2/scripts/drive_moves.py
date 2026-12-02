@@ -3,13 +3,16 @@
 
 Usage inside the container: python3 /ws/scripts/drive_moves.py [speed_m_s] [seconds] [repeats]
 Each repeat drives forward then backward for the given time, with a pause in between, so the
-robot ends near its start. Used to give SLAM some motion without turning.
+robot ends near its start. Prints the distance each move covered according to /odom. Used to give
+SLAM some motion without turning.
 """
+import math
 import sys
 import time
 
 import rclpy
 from geometry_msgs.msg import Twist
+from nav_msgs.msg import Odometry
 
 
 def main():
@@ -19,24 +22,32 @@ def main():
     rclpy.init()
     node = rclpy.create_node('drive_moves')
     pub = node.create_publisher(Twist, 'cmd_vel', 10)
-    time.sleep(1.0)  # let the publisher connect
+    pose = {}
+    node.create_subscription(Odometry, 'odom', lambda m: pose.update(x=m.pose.pose.position.x,
+                                                                     y=m.pose.pose.position.y), 10)
 
-    def drive(v, duration):
+    def spin_for(duration, v=None):
         msg = Twist()
-        msg.linear.x = v
+        msg.linear.x = v or 0.0
         end = time.time() + duration
         while time.time() < end:
-            pub.publish(msg)
-            time.sleep(0.05)
+            if v is not None:
+                pub.publish(msg)
+            rclpy.spin_once(node, timeout_sec=0.05)
 
+    spin_for(1.0)  # let the publisher connect and the first odometry arrive
+    if not pose:
+        print('No /odom: is base_bridge running (robot.launch.py)?')
     try:
         for i in range(repeats):
-            for label, v in (('forward', speed), ('backward', -speed)):
-                print(f'{i + 1}/{repeats} {label}', flush=True)
-                drive(v, seconds)
-                drive(0.0, 1.5)  # stop and let SLAM catch up
+            for label, v in (('forward ', speed), ('backward', -speed)):
+                start = dict(pose)
+                spin_for(seconds, v)
+                spin_for(1.5, 0.0)  # stop and let SLAM catch up
+                moved = math.hypot(pose.get('x', 0) - start.get('x', 0), pose.get('y', 0) - start.get('y', 0))
+                print(f'{i + 1}/{repeats} {label}: moved {moved * 100:.0f} cm by the encoders', flush=True)
     finally:
-        drive(0.0, 0.5)
+        spin_for(0.5, 0.0)
         node.destroy_node()
         rclpy.shutdown()
 
