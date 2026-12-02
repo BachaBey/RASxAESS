@@ -129,7 +129,11 @@ it is a setting in the UI). **`MQTT_PROTOCOL.md` is the contract for the teammat
   and the alias:
   ```
   Host robot
-    HostName 192.168.1.22
+    HostName tsyp.local        # mDNS: follows the Pi on any network (home, hotspot)
+    User tsyp
+    IdentityFile ~/.ssh/id_ed25519
+  Host robot-home
+    HostName 192.168.1.22      # fixed home address, if mDNS is unavailable
     User tsyp
     IdentityFile ~/.ssh/id_ed25519
   ```
@@ -141,8 +145,8 @@ it is a setting in the UI). **`MQTT_PROTOCOL.md` is the contract for the teammat
   **`BachBey`** (10; spelled without the second a). All three are saved on the Pi. Passwords live only
   on the Pi. The script enables mDNS, so `ssh robot-mdns` (HostName `tsyp.local`) works on any network
   that allows mDNS; on a phone hotspot the Pi's IP is also listed in the hotspot's connected devices.
-  Verified 2026-12-02 on the iPhone hotspot: Pi at 172.20.10.3, `ssh robot-mdns` works. `ssh robot`
-  (fixed 192.168.1.22) only works on the home network. The Pi does not leave a connected network for a
+  Verified 2026-12-02 on the iPhone hotspot: Pi at 172.20.10.3, `ssh robot` (tsyp.local) works there;
+  `ssh robot-home` (fixed 192.168.1.22) only works on the home network. The Pi does not leave a connected network for a
   higher-priority one: to move it, `sudo nmcli connection up <profile>` (it drops the SSH session).
 - On Windows the OpenSSH folder may be missing from PATH in PowerShell: `.vscode/settings.json` in
   `Full Code` adds `C:\Windows\System32\OpenSSH` for VS Code terminals. PowerShell does not accept
