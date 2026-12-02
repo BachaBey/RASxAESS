@@ -4,8 +4,8 @@
     "version": "2.0.0",
     "tasks": [
         {
-            "label": "Robot: start live map (ROS + Command Post link)",
-            "detail": "Starts LiDAR, SLAM and the test bridge on the Pi; the map then streams to the dashboard",
+            "label": "Robot: start / erase live map (ROS + Command Post link)",
+            "detail": "(Re)starts LiDAR, SLAM and the test bridge on the Pi with an empty map; then press F5 in the dashboard",
             "type": "process",
             "command": "C:\\Windows\\System32\\OpenSSH\\ssh.exe",
             "args": ["robot", "sg docker -c 'docker exec living_map_ros /ws/scripts/restart.sh command_post_test.launch.py'"],
@@ -42,7 +42,7 @@
             "detail": "Starts the robot's live map and opens the dashboard (start the dashboard task first if it is not running)",
             "dependsOrder": "sequence",
             "dependsOn": [
-                "Robot: start live map (ROS + Command Post link)",
+                "Robot: start / erase live map (ROS + Command Post link)",
                 "Command Post: open live dashboard"
             ],
             "problemMatcher": []
