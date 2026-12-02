@@ -83,7 +83,7 @@ r zero, c recalibrate gyro, x quit**; `--test` (direction test), `--imu`. Headin
 compass-style (right = +, −180..180) — only the display; internal yaw stays CCW-positive (ROS).
 The script and the ROS bridge **reset the ESP32 through RTS when they connect** (after a Pi boot the
 ESP32 can stay silent until reset). udev rules give **/dev/esp32 (USB port 1-1.4) and /dev/lidar
-(port 1-1.2)**: both CP2102 with the same serial number, so keep each cable in its port. Only one
+(port 1-1.3)**: both CP2102 with the same serial number, so keep each cable in its port. Only one
 program may open /dev/esp32 at a time (two readers = garbage that looks like a baud problem).
 
 **ROS 2 Jazzy in Docker** on the Pi (Pi OS has no ROS packages): `ROS2/docker` (compose, image
