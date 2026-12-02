@@ -11,6 +11,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       ros-jazzy-teleop-twist-keyboard \
       ros-jazzy-tf2-ros \
       python3-serial \
+      python3-paho-mqtt \
       git cmake build-essential \
     && rm -rf /var/lib/apt/lists/*
 

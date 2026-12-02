@@ -16,3 +16,12 @@ services:
     environment:
       - ROS_DOMAIN_ID=14
     command: sleep infinity   # replaced by the robot launch file once everything is tested
+
+  # Test MQTT broker for the Command Post (development only; see mosquitto/mosquitto.conf)
+  broker:
+    image: eclipse-mosquitto:2.0.18
+    container_name: living_map_broker
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro

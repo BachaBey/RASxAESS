@@ -5,9 +5,11 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import IncludeLaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
@@ -15,6 +17,10 @@ def generate_launch_description():
     slam_share = get_package_share_directory('slam_toolbox')
 
     return LaunchDescription([
+        # 5 tiles/s fits the ESP-NOW beacon budget; the test bridge to the Command Post uses more
+        DeclareLaunchArgument('tiles_per_second', default_value='5.0'),
+        # Unchanged tiles are resent slowly so a lost tile (or a late Command Post) catches up
+        DeclareLaunchArgument('refresh_tiles_per_second', default_value='0.5'),
         Node(
             package='living_map_base',
             executable='base_bridge',
@@ -42,6 +48,10 @@ def generate_launch_description():
             executable='map_tiler',
             name='map_tiler',
             output='screen',
+            parameters=[{'tiles_per_second': ParameterValue(LaunchConfiguration('tiles_per_second'),
+                                                            value_type=float),
+                         'refresh_tiles_per_second': ParameterValue(
+                             LaunchConfiguration('refresh_tiles_per_second'), value_type=float)}],
         ),
         # The GY-521 is mounted flat with its axes along the robot's: identity transform
         Node(

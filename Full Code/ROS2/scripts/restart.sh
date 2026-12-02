@@ -3,7 +3,9 @@
 # Usage inside the container: /ws/scripts/restart.sh lidar.launch.py
 set +u  # ROS setup scripts read unset variables
 source /ws/scripts/ros_env.sh
-for pattern in ydlidar_ros2_driver_node static_transform_publisher base_bridge async_slam_toolbox_node ekf_node; do
+for pattern in ydlidar_ros2_driver_node static_transform_publisher base_bridge async_slam_toolbox_node \
+    ekf_node map_tiler mqtt_test_bridge frontier_explorer controller_server planner_server \
+    behavior_server bt_navigator lifecycle_manager; do
   pkill -f "$pattern" || true
 done
 pkill -f "launch living_map_base" || true

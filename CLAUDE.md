@@ -169,6 +169,16 @@ it is a setting in the UI). **`MQTT_PROTOCOL.md` is the contract for the teammat
   after code changes `colcon build --symlink-install` in `/ws` inside the container.
 - Command Post: `cd "Full Code/CommandPost" && npm install && npm run dev`, open
   `http://localhost:5173/?demo`.
+- **Live robot map on the Command Post (TEST mode, bypasses beacons/PEB):** on the Pi,
+  `/ws/scripts/restart.sh command_post_test.launch.py` in the container (robot bring-up + `mqtt_test_bridge`,
+  20 tiles/s, refresh 10/s). Mosquitto runs as compose service `broker` (container `living_map_broker`,
+  MQTT 1883, WebSockets 9001). Open `http://localhost:5173/?broker=ws://tsyp.local:9001` on the PC (same
+  network as the Pi). Drive with `ssh -t robot "bash ~/living_map/RaspberryPi/drive_ros.sh"` (teleop: i
+  forward, `,` back, k stop) — not serial_drive.py, base_bridge owns the ESP32 port. Verified 2026-12-03:
+  tiles + pose reach the website over the hotspot. The real PEB-Outside later publishes the same topics.
+- Restart helper stops every robot node (incl. map_tiler, mqtt_test_bridge, Nav2): an older version left
+  duplicate map_tilers running. `pkill -f <pattern>` over ssh must not match its own command line
+  (use `[s]erial_drive`).
 
 ## Decisions taken by the user (do not re-ask)
 

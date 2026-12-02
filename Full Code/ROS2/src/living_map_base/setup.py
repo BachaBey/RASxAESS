@@ -23,6 +23,7 @@ setup(
             'base_bridge = living_map_base.base_bridge:main',
             'frontier_explorer = living_map_base.frontier_explorer:main',
             'map_tiler = living_map_base.map_tiler:main',
+            'mqtt_test_bridge = living_map_base.mqtt_test_bridge:main',
         ],
     },
 )
