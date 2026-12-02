@@ -52,7 +52,7 @@ const bool RIGHT_ENC_INVERT   = true;
 // ---- Robot constants (CALIBRATE) ----
 const float COUNTS_PER_METER_LEFT  = 890.0;  // encoder counts per metre of track travel,
 const float COUNTS_PER_METER_RIGHT = 831.0;  // measured 2026-11-07 with a 1 m hand push
-const float MAX_SPEED_MM_S   = 500.0;   // track speed at PWM 255 on the ground
+const float MAX_SPEED_MM_S   = 300.0;   // track speed at PWM 255 on the ground (measured, assembled robot)
 
 // ---- Speed loop ----
 const int PWM_FREQ = 1000;
@@ -62,8 +62,8 @@ const unsigned long CMD_TIMEOUT_MS = 500;
 const float KF = 255.0 / MAX_SPEED_MM_S;  // feed-forward: PWM per mm/s
 const float KP = 0.15;                    // PWM per mm/s of error
 const float KI = 0.6;                     // PWM per (mm/s * s) of accumulated error
-const float I_LIMIT = 80.0;               // max PWM contributed by the integral term
-const int PWM_MIN = 110;                  // below this the tracks do not move (L298N drop + friction)
+const float I_LIMIT = 150.0;              // max PWM contributed by the integral term (heavy robot)
+const int PWM_MIN = 170;                  // below this the assembled robot does not move (weight + L298N drop)
 // Turning in place makes both tracks skid sideways: on the heavy robot it needs far more power
 // than driving straight, so opposite track commands get a much higher floor.
 const int TURN_PWM_MIN = 220;
