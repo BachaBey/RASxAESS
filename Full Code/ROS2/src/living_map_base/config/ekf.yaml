@@ -1,7 +1,7 @@
-# robot_localization EKF: forward speed from the track encoders, turn rate from the GY-521 gyro.
-# The encoder turn rate is fused too, so the robot still knows it turns when the IMU is missing;
-# tracks skid when turning, so base_bridge gives it a much larger covariance than the gyro's and the
-# gyro dominates whenever it is connected. Publishes odom -> base_link.
+# robot_localization EKF: forward speed from the track encoders, turn rate from the GY-521 gyro only.
+# The encoder turn rate is NOT used: the heavy tracked robot slips unevenly, and on 2026-12-02 straight
+# driving read as a 22 deg turn, which smeared the SLAM map. Without the IMU the heading stays fixed and
+# slam_toolbox's scan matching corrects any real rotation. Publishes odom -> base_link.
 ekf_filter_node:
   ros__parameters:
     frequency: 30.0
@@ -16,7 +16,7 @@ ekf_filter_node:
     odom0_config: [false, false, false,
                    false, false, false,
                    true,  true,  false,
-                   false, false, true,
+                   false, false, false,
                    false, false, false]
 
     imu0: /imu
