@@ -18,7 +18,7 @@ echo
 
 read -rp "Profile name (e.g. home, university, hotspot): " name
 read -rp "Wi-Fi network name (SSID, exactly as shown on a phone): " ssid
-echo "Security: 1) password (home, phone hotspot)   2) username + password (eduroam / university)"
+echo "Security: 1) password (home, phone hotspot)   2) username + password (eduroam / university)   3) open, no password"
 read -rp "Choice [1]: " kind
 read -rp "Priority, higher is preferred (e.g. home 30, university 20, hotspot 10): " priority
 read -rp "Is the network hidden (not shown in Wi-Fi lists)? [y/N]: " hidden
@@ -28,7 +28,9 @@ args=(type wifi con-name "$name" ifname wlan0 ssid "$ssid"
       connection.autoconnect yes connection.autoconnect-priority "${priority:-10}")
 [[ "$hidden" =~ ^[yY] ]] && args+=(wifi.hidden yes)
 
-if [ "${kind:-1}" = "2" ]; then
+if [ "${kind:-1}" = "3" ]; then
+  echo "Open network: if it shows a login web page after connecting, the Pi cannot pass it alone."
+elif [ "${kind:-1}" = "2" ]; then
   read -rp "University username / identity (e.g. name@university.tn): " identity
   read -rsp "Password: " password; echo
   # PEAP + MSCHAPv2 is what eduroam and most university networks use
