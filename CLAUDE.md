@@ -136,7 +136,8 @@ it is a setting in the UI). **`MQTT_PROTOCOL.md` is the contract for the teammat
   If the Pi IP changed: ping-sweep the subnet and look for MAC `d8-3a-dd-…` in `arp -a`.
 - Wi-Fi: the Pi joins whichever saved network is in range (home, university, phone hotspot), highest
   priority first (NetworkManager). Save a network with `sudo bash ~/living_map/RaspberryPi/wifi/add_wifi.sh`
-  (asks SSID, password hidden, priority; supports eduroam-style username + password). Passwords live only
+  (asks SSID, password hidden, priority; password, eduroam-style username + password, or open). Networks:
+  home Wi-Fi, university `EVENT_SMU`, phone hotspot `BachaBey`. Passwords live only
   on the Pi. The script enables mDNS, so `ssh robot-mdns` (HostName `tsyp.local`) works on any network
   that allows mDNS; on a phone hotspot the Pi's IP is also listed in the hotspot's connected devices.
 - On Windows the OpenSSH folder may be missing from PATH in PowerShell: `.vscode/settings.json` in
