@@ -1,0 +1,51 @@
+{
+    // Robot and Command Post shortcuts: Terminal > Run Task... (or Ctrl+Shift+P > "Tasks: Run Task").
+    // The PC must be on the same network as the Pi (ssh alias "robot" = tsyp.local).
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Robot: start live map (ROS + Command Post link)",
+            "detail": "Starts LiDAR, SLAM and the test bridge on the Pi; the map then streams to the dashboard",
+            "type": "process",
+            "command": "C:\\Windows\\System32\\OpenSSH\\ssh.exe",
+            "args": ["robot", "sg docker -c 'docker exec living_map_ros /ws/scripts/restart.sh command_post_test.launch.py'"],
+            "problemMatcher": []
+        },
+        {
+            "label": "Robot: drive with the keyboard",
+            "detail": "Click in this terminal, then: i forward, comma back, k stop, j/l turn, q/z faster/slower",
+            "type": "process",
+            "command": "C:\\Windows\\System32\\OpenSSH\\ssh.exe",
+            "args": ["-t", "robot", "bash ~/living_map/RaspberryPi/drive_ros.sh"],
+            "presentation": { "focus": true, "panel": "dedicated" },
+            "problemMatcher": []
+        },
+        {
+            "label": "Command Post: start dashboard",
+            "detail": "Runs the website on http://localhost:5173 (keep this terminal open)",
+            "type": "shell",
+            "command": "npm run dev",
+            "options": { "cwd": "${workspaceFolder}/CommandPost" },
+            "isBackground": true,
+            "presentation": { "panel": "dedicated" },
+            "problemMatcher": []
+        },
+        {
+            "label": "Command Post: open live dashboard",
+            "detail": "Opens the dashboard connected to the robot's broker",
+            "type": "shell",
+            "command": "Start-Process 'http://localhost:5173/?broker=ws://tsyp.local:9001'",
+            "problemMatcher": []
+        },
+        {
+            "label": "Robot: live map + dashboard (all)",
+            "detail": "Starts the robot's live map and opens the dashboard (start the dashboard task first if it is not running)",
+            "dependsOrder": "sequence",
+            "dependsOn": [
+                "Robot: start live map (ROS + Command Post link)",
+                "Command Post: open live dashboard"
+            ],
+            "problemMatcher": []
+        }
+    ]
+}
