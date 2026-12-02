@@ -65,8 +65,15 @@ Full Code/
 - Power lessons (long debugging): a 12 V **100 mA** adapter cannot drive the motors; a 3S BMS wired
   wrong (B+ seeing 6 V) kept cutting the output. Check supply current and BMS (wake it by touching
   B− to P− with no load) before suspecting code. Bench supply should be 12 V ≥ 3 A or the 3S pack.
-- Known mechanical issue: the **right track is much harder to turn by hand** (friction: track tension,
-  idlers, sprocket rubbing or gearbox), so it runs about 4× slower than the left. Fix mechanically.
+- **The robot cannot turn** (measured 2026-12-02, fully assembled): forward 2 s = +52 / +55 cm (both
+  tracks fine), but turning in place, arcs and pivots stall at ~1 cm even at full PWM — the tracks cannot
+  be made to skid sideways under the robot's weight with these motors. Firmware now floors PWM at 220
+  when the tracks counter-rotate (TURN_PWM_MIN), which was not enough. Autonomous navigation is blocked
+  until this is fixed mechanically: lower-rpm (150–200 rpm) 25GA-370 for 3–4× torque, less lateral grip
+  (harder/smoother track surface, shorter contact patch), BTS7960 instead of the L298N, less weight.
+  The earlier right-track friction looks fixed (straight driving is balanced).
+- IMU currently disconnected after the rewiring (`# imu missing`): the EKF now also fuses the encoder
+  turn rate so heading still works; reconnect the GY-521 for accurate turns.
 
 ## Software status
 
