@@ -4,6 +4,7 @@
 //
 // Protocol (ASCII lines, 115200 baud, '\n' or '\r' ends a line):
 //   Pi -> ESP32   V <left_mm_s> <right_mm_s>   target speed of each track (signed, mm/s)
+//                 W <pwm_left> <pwm_right>     open-loop PWM -255..255 (calibration only)
 //                 S                            stop now
 //                 R                            reset encoder counts
 //                 G                            recalibrate the gyro bias (robot must be still)
@@ -54,21 +55,29 @@ const bool RIGHT_ENC_INVERT   = true;
 // ---- Robot constants (CALIBRATE) ----
 const float COUNTS_PER_METER_LEFT  = 890.0;  // encoder counts per metre of track travel,
 const float COUNTS_PER_METER_RIGHT = 831.0;  // measured 2026-11-07 with a 1 m hand push
-const float MAX_SPEED_MM_S   = 300.0;   // track speed at PWM 255 on the ground (measured, assembled robot)
+const float MAX_SPEED_MM_S   = 400.0;   // highest track speed accepted from the Pi (mm/s)
 
 // ---- Speed loop ----
 const int PWM_FREQ = 20000;  // BTS7960: 20 kHz, above hearing
 const int PWM_RES  = 8;
 const unsigned long LOOP_MS = 20;         // 50 Hz
 const unsigned long CMD_TIMEOUT_MS = 500;
-const float KF = 255.0 / MAX_SPEED_MM_S;  // feed-forward: PWM per mm/s
+// Feed-forward = deadband + slope (BTS7960 floor sweep 2026-12-03, assembled robot, 12 V):
+//   straight: starts at PWM ~130, 150 -> ~25 cm/s, 170 -> ~37 cm/s of track  => ~5.5 mm/s per PWM
+//   turning in place: nothing below 210; 210 turns left but not right; 220 turns both ways
+const float KF = 0.18;                    // feed-forward: PWM per mm/s above the deadband
 const float KP = 0.15;                    // PWM per mm/s of error
 const float KI = 0.6;                     // PWM per (mm/s * s) of accumulated error
 const float I_LIMIT = 150.0;              // max PWM contributed by the integral term (heavy robot)
-const int PWM_MIN = 170;                  // below this the assembled robot did not move with the L298N: retune for the BTS7960
+const int PWM_MIN = 125;                  // straight-driving deadband (BTS7960)
 // Turning in place makes both tracks skid sideways: on the heavy robot it needs far more power
 // than driving straight, so opposite track commands get a much higher floor.
-const int TURN_PWM_MIN = 220;
+const int TURN_PWM_MIN = 240;  // BTS7960: breakaway for turning in place (both directions)
+// Once a track moves, much less PWM keeps it moving (PWM 125 from rest ran at ~230 mm/s):
+// the breakaway floors above only apply while the track is (nearly) stopped.
+const int PWM_RUN_MIN = 85;
+const int TURN_RUN_MIN = 220;
+const float MOVING_MM_S = 40.0;           // track counts as moving above this measured speed
 const float VEL_FILTER = 0.5;             // low-pass on the measured speed, 0..1
 
 // ---- IMU (MPU-6050) ----
@@ -145,6 +154,9 @@ void readCounts(long &l, long &r) {
 }
 
 bool turningInPlace = false;  // tracks commanded in opposite directions (set each loop)
+// Calibration: "W <pwmL> <pwmR>" drives the motors open loop (no speed loop, same 500 ms watchdog)
+bool rawMode = false;
+int rawPwmL = 0, rawPwmR = 0;
 
 void updateTrack(Track &t, long count, float dt) {
   float measured = (count - t.lastCount) / t.countsPerMeter * 1000.0 / dt;
@@ -159,11 +171,16 @@ void updateTrack(Track &t, long count, float dt) {
 
   float error = t.target - t.velocity;
   t.integral = constrain(t.integral + KI * error * dt, -I_LIMIT, I_LIMIT);
-  float pwm = KF * t.target + KP * error + t.integral;
+  // Deadband + slope feed-forward; turning in place runs at the breakaway PWM (it only has one speed)
+  float sign = t.target > 0 ? 1.0 : -1.0;
+  bool moving = t.velocity * sign > MOVING_MM_S;
+  int floorPwm = turningInPlace ? (moving ? TURN_RUN_MIN : TURN_PWM_MIN)
+                                : (moving ? PWM_RUN_MIN : PWM_MIN);
+  float ff = turningInPlace ? floorPwm : floorPwm + KF * fabs(t.target);
+  float pwm = sign * ff + KP * error + t.integral;
 
-  // Deadband: never ask for less than the PWM that actually moves the track
-  int floorPwm = turningInPlace ? TURN_PWM_MIN : PWM_MIN;
-  if (fabs(pwm) < floorPwm) pwm = (t.target > 0 ? floorPwm : -floorPwm);
+  // Never ask for less than the PWM that actually moves the track
+  if (pwm * sign < floorPwm) pwm = sign * floorPwm;
   setMotor(t, (int)pwm);
 }
 
@@ -331,8 +348,15 @@ void handleLine(char *s) {
   if (s[0] == 'V' && sscanf(s + 1, "%d %d", &l, &r) == 2) {
     left.target  = constrain(l, -MAX_SPEED_MM_S, MAX_SPEED_MM_S);
     right.target = constrain(r, -MAX_SPEED_MM_S, MAX_SPEED_MM_S);
+    rawMode = false;
+    lastCmd = millis();
+  } else if (s[0] == 'W' && sscanf(s + 1, "%d %d", &l, &r) == 2) {
+    rawPwmL = constrain(l, -255, 255);
+    rawPwmR = constrain(r, -255, 255);
+    rawMode = true;
     lastCmd = millis();
   } else if (s[0] == 'S') {
+    rawMode = false;
     stopAll();
   } else if (s[0] == 'R') {
     noInterrupts();
@@ -401,13 +425,22 @@ void loop() {
 
   if (now - lastCmd > CMD_TIMEOUT_MS) {
     left.target = right.target = 0;
+    rawMode = false;
   }
 
   long l, r;
   readCounts(l, r);
   turningInPlace = left.target * right.target < 0;
-  updateTrack(left, l, dt);
-  updateTrack(right, r, dt);
+  if (rawMode) {
+    left.target = right.target = 0;
+    updateTrack(left, l, dt);   // keeps the speed measurement up to date (and zeroes the loop)
+    updateTrack(right, r, dt);
+    setMotor(left, rawPwmL);
+    setMotor(right, rawPwmR);
+  } else {
+    updateTrack(left, l, dt);
+    updateTrack(right, r, dt);
+  }
 
   Serial.printf("E %lu %ld %ld %d %d\n", now, l, r, (int)left.velocity, (int)right.velocity);
   sendImu(now);

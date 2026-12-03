@@ -51,8 +51,9 @@ Full Code/
   **two BTS7960 (IBT-2)** drivers, one per motor (battery → 10 A fuse → B+/B−, motor on M+/M−,
   logic VCC on ESP32 3.3 V, R_EN+L_EN tied, R_IS/L_IS unused); the L298N was removed.
 - **ESP32 pins**: left BTS EN 25, RPWM 26, LPWM 27; right BTS EN 14, RPWM 33, LPWM 32 (20 kHz);
-  encoders left A/B 18/19, right A/B 16/17 (encoders powered at 3.3 V). Invert flags (both motors
-  inverted, right encoder inverted) date from the L298N: recheck with `serial_drive.py --test`.
+  encoders left A/B 16/17, right A/B 18/19 (encoders powered at 3.3 V). Invert flags (both motors
+  inverted, right encoder inverted) were redone for the BTS wiring: the motor on 25/26/27 (left)
+  reads its encoder on 16/17, the one on 14/33/32 (right) on 18/19; direction test all OK.
 - **IMU GY-521 (MPU-6050)** on ESP32 I2C SDA 21 / SCL 22, AD0 to GND, mounted flat Z-up. No
   magnetometer: to get north/ψ add a **GY-271 (QMC5883L/HMC5883L)** on the same I2C bus (recommended,
   not bought yet), away from motors; calibrate hard/soft iron; Tunisia declination about +3–4° E.
@@ -68,18 +69,17 @@ Full Code/
 - Power lessons (long debugging): a 12 V **100 mA** adapter cannot drive the motors; a 3S BMS wired
   wrong (B+ seeing 6 V) kept cutting the output. Check supply current and BMS (wake it by touching
   B− to P− with no load) before suspecting code. Bench supply should be 12 V ≥ 3 A or the 3S pack.
-- **The robot cannot turn** (measured 2026-12-02, fully assembled): forward 2 s = +52 / +55 cm (both
-  tracks fine), but turning in place, arcs and pivots stall at ~1 cm even at full PWM — the tracks cannot
-  be made to skid sideways under the robot's weight with these motors. Firmware now floors PWM at 220
-  when the tracks counter-rotate (TURN_PWM_MIN), which was not enough. Autonomous navigation is blocked
-  until this is fixed mechanically: lower-rpm (150–200 rpm) 25GA-370 for 3–4× torque, less lateral grip
-  (harder/smoother track surface, shorter contact patch), BTS7960 instead of the L298N, less weight.
-  The earlier right-track friction looks fixed (straight driving is balanced).
-- IMU currently disconnected after the rewiring (`# imu missing`). The EKF uses the gyro only for
+- **Turning**: with the L298N the robot could not turn at all (stalled at full PWM, 2026-12-02).
+  With the two BTS7960 (2026-12-03, one module was dead on arrival and replaced) it turns in place:
+  about +95°/s left and −60°/s right (right turns are mechanically harder). Arcs (both tracks
+  forward at different speeds) barely rotate the robot, and pivoting on one stopped track does not
+  move it: navigation must turn in place. Speed loop for the BTS (floor sweep with the open-loop
+  `W <pwmL> <pwmR>` command): straight breakaway PWM 125 then running floor 85, slope 0.18 PWM per
+  mm/s; turning in place breakaway 240 then 220. Straight speed now within ~15 % of the request.
+- IMU reconnected and working (2026-12-03: `# imu found`, `# espnow ready on channel 1`). The EKF uses the gyro only for
   heading: fusing the encoder turn rate made straight driving read as a 22° turn and smeared the map.
 - **Tracks slip ~40 %** on the floor (54 cm of track for 31 cm of real travel), so encoder distance
-  over-estimates. Speed loop recalibrated for the assembled robot (MAX_SPEED 300 mm/s at PWM 255,
-  PWM_MIN 170, I_LIMIT 150). SLAM tuned to trust scan matching (scan every 0.1 m, search 1.0 m):
+  over-estimates. SLAM tuned to trust scan matching (scan every 0.1 m, search 1.0 m):
   driving straight at 0.15 m/s with `/ws/scripts/drive_moves.py 0.15 3.0 2` gives a clean room map.
 
 ## Software status
@@ -166,7 +166,7 @@ it is a setting in the UI). **`MQTT_PROTOCOL.md` is the contract for the teammat
   `Full Code` adds `C:\Windows\System32\OpenSSH` for VS Code terminals. PowerShell does not accept
   `&&` or `source` — those commands are typed **after** `ssh robot`, on the Pi.
 - Deploy Pi code: `./deploy.sh` (Git Bash, from `Full Code`). Flash the ESP32 **through the Pi**:
-  `Firmware/tools/flash_via_pi.sh [env]` (builds on the PC, esptool on the Pi). Nothing else may hold
+  `Firmware/tools/flash_via_pi.sh [env]` (builds on the PC, esptool on the Pi at 115200: 460800 failed). Nothing else may hold
   /dev/esp32 while flashing.
 - ROS in the container: `ssh robot "sg docker -c 'docker exec living_map_ros /ws/scripts/restart.sh robot.launch.py'"`;
   after code changes `colcon build --symlink-install` in `/ws` inside the container.
