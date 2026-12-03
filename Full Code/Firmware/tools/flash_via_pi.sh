@@ -18,5 +18,5 @@ BOOT_APP0="$HOME/.platformio/packages/framework-arduinoespressif32/tools/partiti
 ssh "$HOST" 'mkdir -p ~/living_map/flash'
 scp -q "$BUILD/bootloader.bin" "$BUILD/partitions.bin" "$BUILD/firmware.bin" "$BOOT_APP0" "$HOST:living_map/flash/"
 ssh "$HOST" 'cd ~/living_map/flash && PORT=$(readlink -f /dev/esp32) && \
-  ../.venv/bin/esptool --chip esp32 --port "$PORT" --baud 460800 write-flash -z \
+  ../.venv/bin/esptool --chip esp32 --port "$PORT" --baud 115200 write-flash -z \
     0x1000 bootloader.bin 0x8000 partitions.bin 0xe000 boot_app0.bin 0x10000 firmware.bin'
