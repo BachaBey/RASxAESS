@@ -103,7 +103,8 @@ speed loop (feed-forward + PI, deadband PWM_MIN 110), 500 ms command watchdog, e
 `V <l_mm_s> <r_mm_s>`, `S`, `R`, `G`, `B` (deposit the next beacon), `N <count>` (beacon count), `M <steps>` (jog the rack,
 + = out), `W <pwmL> <pwmR>` (open-loop PWM), `K <pwm> <cycle> <on> <full>` (turn pulses) in; `E <t> <encL> <encR> <vL> <vR>`, `I <t> <gx gy gz mrad/s> <ax ay az mm/s²>`,
 `# status` out (`# beacon deposited, total N` after a deposit). Keys **b** in `serial_drive.py`
-and `drive_ros.sh` deposit a beacon; from ROS publish `B` on `/esp32_tx`. Also `T` (map tile) / `P` (pose) lines → **MAP_TILE (0x05) / POSE (0x06) ESP-NOW
+and `drive_ros.sh` deposit a beacon (`serial_drive.py` shows the live count and rack state, `N` asks
+the ESP32 for the count); from ROS publish `B` on `/esp32_tx`. Also `T` (map tile) / `P` (pose) lines → **MAP_TILE (0x05) / POSE (0x06) ESP-NOW
 broadcast frames** on Wi-Fi channel 1, TTL 8 (built, compiled, **not yet tested on hardware**).
 
 **Raspberry Pi** (`~/living_map`, venv `.venv` with pyserial): `RaspberryPi/serial_drive.py` drives

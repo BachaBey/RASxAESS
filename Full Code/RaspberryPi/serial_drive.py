@@ -8,7 +8,8 @@ The ESP32 must run Firmware/base_controller. Usage:
     python3 serial_drive.py --port /dev/ttyUSB1 --speed 300
 
 Keyboard (AZERTY): z forward, s backward, q left, d right, space stop, + / - speed,
-r zero encoders and heading, c recalibrate the gyro (robot still), x quit.
+b drop a beacon (the ESP32 counts them, the count is shown), r zero encoders and heading,
+c recalibrate the gyro (robot still), x quit.
 A move keeps going until another key is pressed; the script resends it 20 times per second
 because the ESP32 stops the motors if it hears nothing for 500 ms.
 """
@@ -55,6 +56,9 @@ class Esp32:
         self.last = None  # last E line: (t_ms, enc_left, enc_right, vel_left, vel_right)
         self.imu = None   # last I line: (t_ms, gx, gy, gz, ax, ay, az), mrad/s and mm/s^2
         self.yaw = 0.0    # heading integrated from gz, rad, counter-clockwise positive
+        self.beacons = None   # beacons deposited so far (kept by the ESP32 in its flash)
+        self.rack = 'ready'   # beacon rack: ready / dropping / returning
+        self.queued = 0       # deposits waiting for the rack
         # After the Pi boots the ESP32 can stay silent until reset: pulse EN through RTS every time.
         # It then boots and calibrates the gyro for 2 s, so the robot must be still meanwhile.
         self.serial.dtr = False
@@ -76,6 +80,9 @@ class Esp32:
         while b'\n' in self.buffer:
             raw, self.buffer = self.buffer.split(b'\n', 1)
             parts = raw.decode(errors='ignore').split()
+            if parts and parts[0] == '#':
+                self.on_status(parts)
+                continue
             try:
                 if len(parts) == 6 and parts[0] == 'E':
                     self.last = tuple(int(p) for p in parts[1:])
@@ -86,6 +93,29 @@ class Esp32:
                     self.imu = imu
             except ValueError:
                 pass
+
+    def on_status(self, parts):
+        """Beacon messages from the ESP32 (see Firmware/base_controller)."""
+        text = ' '.join(parts[1:])
+        try:
+            if text.startswith('beacons deposited so far'):
+                self.beacons = int(parts[-1])
+            elif text.startswith('deposit start'):
+                self.rack = 'dropping'
+                self.queued = max(self.queued - 1, 0)  # a queued deposit has just started
+            elif text.startswith('beacon deposited'):
+                self.beacons = int(parts[-1])
+                self.rack = 'returning' if self.beacons % 2 == 0 else 'ready'
+                print(f'\n*** beacon {self.beacons} dropped ***')
+            elif text.startswith('rack back'):
+                self.rack = 'ready'
+            elif text.startswith('deposit queued'):
+                self.queued = int(parts[3].strip('('))
+        except (ValueError, IndexError):
+            pass
+
+    def drop_beacon(self):
+        self.serial.write(b'B\n')
 
     def run_for(self, left, right, seconds):
         end = time.time() + seconds
@@ -146,11 +176,12 @@ def run_keyboard(esp, speed):
     direction = (0, 0)
     old_settings = termios.tcgetattr(sys.stdin)
     tty.setcbreak(sys.stdin.fileno())
-    print('z/q/s/d move, space stop, +/- speed, b deposit beacon, r zero, c recalibrate gyro (keep still), x quit')
+    print('z/q/s/d move, space stop, +/- speed, b drop a beacon, r zero, c recalibrate gyro (keep still), x quit')
+    esp.serial.write(b'N\n')  # ask the ESP32 how many beacons are already out
     try:
         while True:
             if select.select([sys.stdin], [], [], 0)[0]:
-                key = sys.stdin.read(1)
+                key = sys.stdin.read(1).lower()  # b and B both drop a beacon
                 if key == 'x':
                     break
                 if key in moves:
@@ -163,7 +194,8 @@ def run_keyboard(esp, speed):
                     esp.serial.write(b'R\n')
                     esp.yaw = 0.0
                 elif key == 'b':
-                    esp.serial.write(b'B\n')  # deposit a beacon (stepper pushes the rack)
+                    esp.drop_beacon()  # the stepper pushes the rack; a press while it moves is queued
+                    print('\nbeacon drop requested')
                 elif key == 'c':
                     direction = (0, 0)
                     esp.serial.write(b'G\n')  # the ESP32 stops the motors and measures the bias for 2 s
@@ -173,8 +205,11 @@ def run_keyboard(esp, speed):
             if esp.last:
                 _, enc_l, enc_r, vel_l, vel_r = esp.last
                 heading = f' | heading {heading_deg(esp.yaw):+6.1f} deg' if esp.imu else ''
+                count = '?' if esp.beacons is None else esp.beacons
+                queued = f' +{esp.queued} queued' if esp.queued else ''
                 print(f'\rtarget {direction[0] * speed:+4d} {direction[1] * speed:+4d} mm/s | '
-                      f'speed L={vel_l:+4d} R={vel_r:+4d} mm/s | enc L={enc_l:+7d} R={enc_r:+7d}{heading}   ',
+                      f'speed L={vel_l:+4d} R={vel_r:+4d} | enc L={enc_l:+7d} R={enc_r:+7d}{heading} | '
+                      f'BEACONS {count} ({esp.rack}{queued})   ',
                       end='', flush=True)
             time.sleep(SEND_PERIOD)
     finally:
