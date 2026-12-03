@@ -7,7 +7,7 @@
 //                 W <pwm_left> <pwm_right>     open-loop PWM -255..255 (calibration only)
 //                 K <pwm> <cycle_ms> <min_on_ms> <full_mm_s>  turning-in-place pulses (tuning)
 //                 B                            deposit the next beacon (rack +0.5 turn; every 2nd: back 1 turn)
-//                 N <count>                    set the deposited-beacon count (N 0 = magazine reloaded)
+//                 N [count]                    report / set the deposited-beacon count (N 0 = magazine reloaded)
 //                 M <steps>                    jog the beacon rack (+ push / - pull, 2048 steps = 1 turn)
 //                 S                            stop now
 //                 R                            reset encoder counts
@@ -482,10 +482,12 @@ void handleLine(char *s) {
     lastCmd = millis();
   } else if (s[0] == 'B') {
     startDeposit();
-  } else if (s[0] == 'N' && sscanf(s + 1, "%d", &l) == 1 && l >= 0) {
-    beaconsDeposited = l;
-    saveCount();
-    Serial.printf("# beacon count set to %lu\n", beaconsDeposited);
+  } else if (s[0] == 'N') {
+    if (sscanf(s + 1, "%d", &l) == 1 && l >= 0) {
+      beaconsDeposited = l;
+      saveCount();
+    }
+    Serial.printf("# beacons deposited so far %lu\n", beaconsDeposited);  // "N" alone: just report
   } else if (s[0] == 'M' && sscanf(s + 1, "%d", &l) == 1) {
     if (depState == DEP_IDLE) {
       stepsLeft = DEPOSIT_INVERT ? -l : l;  // + always pushes the rack out
