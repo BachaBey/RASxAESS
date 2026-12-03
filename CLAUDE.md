@@ -47,10 +47,12 @@ Full Code/
 
 ## Robot hardware (validated on the bench)
 
-- Tracked 3D-printed chassis, 2 × 25GA-370 12 V gear motors with Hall encoders, **L298N** driver
-  (screw terminals VMS / GND / 5V, header ENA IN1 IN2 IN3 IN4 ENB GND 5V, **5V_EN jumper on**).
-- **ESP32 pins**: ENA 25, IN1 26, IN2 27, IN3 33, IN4 32, ENB 14; encoders left A/B 18/19, right
-  A/B 16/17 (encoders powered at 3.3 V). **Both motors inverted in software, right encoder inverted.**
+- Tracked 3D-printed chassis, 2 × 25GA-370 12 V gear motors with Hall encoders. Since 2026-12-03:
+  **two BTS7960 (IBT-2)** drivers, one per motor (battery → 10 A fuse → B+/B−, motor on M+/M−,
+  logic VCC on ESP32 3.3 V, R_EN+L_EN tied, R_IS/L_IS unused); the L298N was removed.
+- **ESP32 pins**: left BTS EN 25, RPWM 26, LPWM 27; right BTS EN 14, RPWM 33, LPWM 32 (20 kHz);
+  encoders left A/B 18/19, right A/B 16/17 (encoders powered at 3.3 V). Invert flags (both motors
+  inverted, right encoder inverted) date from the L298N: recheck with `serial_drive.py --test`.
 - **IMU GY-521 (MPU-6050)** on ESP32 I2C SDA 21 / SCL 22, AD0 to GND, mounted flat Z-up. No
   magnetometer: to get north/ψ add a **GY-271 (QMC5883L/HMC5883L)** on the same I2C bus (recommended,
   not bought yet), away from motors; calibrate hard/soft iron; Tunisia declination about +3–4° E.

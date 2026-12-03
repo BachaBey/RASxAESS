@@ -39,15 +39,16 @@ const int RPWM_R = 33;
 const int LPWM_R = 32;
 
 // ---- Encoder pins ----
-const int ENC_L_A = 18;
-const int ENC_L_B = 19;
-const int ENC_R_A = 16;
-const int ENC_R_B = 17;
+// BTS7960 rewiring (2026-12-03): the encoder read by pins 16/17 belongs to the motor on 25/26/27
+const int ENC_L_A = 16;
+const int ENC_L_B = 17;
+const int ENC_R_A = 18;
+const int ENC_R_B = 19;
 
-// Directions as validated with motor_test
+// Directions: a positive command must give positive counts on the same track (checked 2026-12-03)
 const bool LEFT_MOTOR_INVERT  = true;
 const bool RIGHT_MOTOR_INVERT = true;
-const bool LEFT_ENC_INVERT    = false;
+const bool LEFT_ENC_INVERT    = true;
 const bool RIGHT_ENC_INVERT   = true;
 
 // ---- Robot constants (CALIBRATE) ----
