@@ -33,6 +33,7 @@ the beacon / ESP-NOW network firmware and the PEB (not in this repository yet).
 
 ```
 3D/                     SolidWorks parts/assemblies + STL/3MF print files (chassis, tracks, beacon magazine, PEB stack)
+3D Final/               the parts actually on the robot (STL + SLDPRT by function, README with evidence)
 Beacon_Deposit/         stepper.py: 28BYJ-48 test for the beacon magazine (Raspberry Pi GPIO 17,18,27,22)
 Full Code/
   Computer Vision/      victim_fire_demo.py (YOLOv8n-pose victims + liveness, HSV/YCrCb fire), weights
