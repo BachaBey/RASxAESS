@@ -57,9 +57,11 @@ Full Code/
 - **Beacon deposit**: 28BYJ-48 (5 V) on its ULN2003 board, IN1..IN4 = ESP32 GPIO 13, 23, 4, 5,
   powered from the ESP32's 5V/VIN pin (no other 5 V supply on the robot). Two coils on, or holding
   the rack with the coils on, browned out the ESP32: the firmware uses one coil at a time (wave
-  drive) and switches the coils off whenever the rack is not moving. One deposit = 1 turn out
-  (2048 steps, ~5 s; one full turn is what a beacon needs), 0.3 s pause, 1 turn back. Verified
-  2026-12-03.
+  drive) and switches the coils off whenever the rack is not moving. Magazine cycle (calibrated by
+  hand 2026-12-03): each `B` pushes the rack **+0.5 turn** (1024 steps, 2.6 s); after every 2nd
+  beacon it pulls back **1 turn** (5.1 s) to its start. The count is kept in the ESP32's flash
+  (survives the reset at every connect); `N 0` after reloading the magazine with the rack at its
+  start. A `B` received while the rack moves is queued.
 - **IMU GY-521 (MPU-6050)** on ESP32 I2C SDA 21 / SCL 22, AD0 to GND, mounted flat Z-up. No
   magnetometer: to get north/ψ add a **GY-271 (QMC5883L/HMC5883L)** on the same I2C bus (recommended,
   not bought yet), away from motors; calibrate hard/soft iron; Tunisia declination about +3–4° E.
@@ -98,7 +100,7 @@ Full Code/
 **ESP32 `Firmware/base_controller`** (PlatformIO env `base_controller`, core 2.0.17): per-track PID
 speed loop (feed-forward + PI, deadband PWM_MIN 110), 500 ms command watchdog, encoders, MPU-6050 at
 50 Hz with 2 s gyro calibration at boot. Serial 115200 protocol:
-`V <l_mm_s> <r_mm_s>`, `S`, `R`, `G`, `B [turns]` (deposit a beacon), `M <steps>` (jog the rack,
+`V <l_mm_s> <r_mm_s>`, `S`, `R`, `G`, `B` (deposit the next beacon), `N <count>` (beacon count), `M <steps>` (jog the rack,
 + = out), `W <pwmL> <pwmR>` (open-loop PWM), `K <pwm> <cycle> <on> <full>` (turn pulses) in; `E <t> <encL> <encR> <vL> <vR>`, `I <t> <gx gy gz mrad/s> <ax ay az mm/s²>`,
 `# status` out (`# beacon deposited, total N` after a deposit). Keys **b** in `serial_drive.py`
 and `drive_ros.sh` deposit a beacon; from ROS publish `B` on `/esp32_tx`. Also `T` (map tile) / `P` (pose) lines → **MAP_TILE (0x05) / POSE (0x06) ESP-NOW

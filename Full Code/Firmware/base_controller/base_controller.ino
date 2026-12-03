@@ -6,7 +6,8 @@
 //   Pi -> ESP32   V <left_mm_s> <right_mm_s>   target speed of each track (signed, mm/s)
 //                 W <pwm_left> <pwm_right>     open-loop PWM -255..255 (calibration only)
 //                 K <pwm> <cycle_ms> <min_on_ms> <full_mm_s>  turning-in-place pulses (tuning)
-//                 B [turns]                    deposit one beacon (stepper pushes the rack, pulls it back)
+//                 B                            deposit the next beacon (rack +0.5 turn; every 2nd: back 1 turn)
+//                 N <count>                    set the deposited-beacon count (N 0 = magazine reloaded)
 //                 M <steps>                    jog the beacon rack (+ push / - pull, 2048 steps = 1 turn)
 //                 S                            stop now
 //                 R                            reset encoder counts
@@ -32,6 +33,7 @@
 #include <WiFi.h>
 #include <esp_now.h>
 #include <esp_wifi.h>
+#include <Preferences.h>
 
 // ---- BTS7960 pins (same ESP32 pins the L298N used: ENA->EN, IN1/IN3->RPWM, IN2/IN4->LPWM) ----
 // Each driver: R_EN and L_EN joined on one pin, RPWM = forward PWM, LPWM = reverse PWM, VCC on 3.3 V.
@@ -90,8 +92,12 @@ const float MOVING_MM_S = 40.0;           // track counts as moving above this m
 const float VEL_FILTER = 0.5;             // low-pass on the measured speed, 0..1
 
 // ---- Beacon deposit: 28BYJ-48 stepper on its ULN2003 board, the pinion pushes a rack ----
-// "B" pushes one beacon out (push DEPOSIT_TURNS, short pause, pull the rack back);
-// "B <turns>" the same with another push length; "M <steps>" jogs the rack (calibration, +/-).
+// Magazine cycle (calibrated by hand 2026-12-03): each beacon = the rack pushes DEPOSIT_TURNS
+// further out; after every DEPOSITS_PER_RETRACT beacons it pulls back RETRACT_TURNS to its start.
+//   beacon 1: +0.5   beacon 2: +0.5 then -1.0   beacon 3: +0.5   beacon 4: +0.5 then -1.0 ...
+// The count is kept in flash (survives resets: the Pi resets the ESP32 on every connect).
+// "B" deposits the next beacon, "N <count>" sets the count (N 0 after reloading the magazine with
+// the rack at its start), "M <steps>" jogs the rack (calibration, + = out).
 const int STEP_PINS[4] = {13, 23, 4, 5};  // ULN2003 IN1, IN2, IN3, IN4
 const int STEPS_PER_TURN = 2048;          // full step, 1:64 gearbox
 // The stepper is powered from the ESP32's 5V pin (USB from the Pi): two coils on, or holding the
@@ -99,7 +105,9 @@ const int STEPS_PER_TURN = 2048;          // full step, 1:64 gearbox
 // about half the current, ~70 % of the torque) and coils off whenever the rack is not moving:
 // the 1:64 gearbox holds it. Set false for two-coil drive if the rack lacks force.
 const bool STEP_WAVE = true;
-float DEPOSIT_TURNS = 1.0;                // rack push per beacon: CALIBRATE with "M <steps>"
+const float DEPOSIT_TURNS = 0.5;          // rack push per beacon
+const float RETRACT_TURNS = 1.0;          // pull back after DEPOSITS_PER_RETRACT beacons
+const int DEPOSITS_PER_RETRACT = 2;
 const bool DEPOSIT_INVERT = true;         // checked 2026-12-03: + steps pulled the rack in
 const unsigned long STEP_US = 2500;       // 2.5 ms per step = ~12 rpm (the 28BYJ-48 skips above ~15)
 const unsigned long DEPOSIT_PAUSE_MS = 300;
@@ -291,24 +299,34 @@ const uint8_t COILS_WAVE[4][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 
 enum DepositState { DEP_IDLE, DEP_PUSH, DEP_PAUSE, DEP_RETRACT, DEP_JOG };
 DepositState depState = DEP_IDLE;
 long stepsLeft = 0;          // signed steps still to do in the current move
-long pushSteps = 0;
 int coilPhase = 0;
 unsigned long lastStepUs = 0, pauseStart = 0;
-unsigned long beaconsDeposited = 0;
+unsigned long beaconsDeposited = 0;  // since the magazine was loaded (kept in flash)
+Preferences prefs;
 
 void coilsOff() {
   for (int i = 0; i < 4; i++) digitalWrite(STEP_PINS[i], LOW);
 }
 
-void startDeposit(float turns) {
+long rackSteps(float turns) {  // + = rack out
+  return (long)(turns * STEPS_PER_TURN) * (DEPOSIT_INVERT ? -1 : 1);
+}
+
+void saveCount() {
+  prefs.putULong("beacons", beaconsDeposited);
+}
+
+int depositsQueued = 0;  // "B" received while the rack was moving: done as soon as it is free
+
+void startDeposit() {
   if (depState != DEP_IDLE) {
-    Serial.println("# deposit busy");
+    depositsQueued++;
+    Serial.printf("# deposit queued (%d waiting)\n", depositsQueued);
     return;
   }
-  pushSteps = (long)(turns * STEPS_PER_TURN) * (DEPOSIT_INVERT ? -1 : 1);
-  stepsLeft = pushSteps;
+  stepsLeft = rackSteps(DEPOSIT_TURNS);
   depState = DEP_PUSH;
-  Serial.printf("# deposit start, push %ld steps\n", pushSteps);
+  Serial.printf("# deposit start, beacon %lu\n", beaconsDeposited + 1);
 }
 
 // Called on every loop pass: one step when it is due, never blocks
@@ -325,27 +343,39 @@ void stepperUpdate() {
     return;
   }
   switch (depState) {
-    case DEP_PUSH:  // rack fully out: leave it a moment so the beacon drops (coils off, gearbox holds)
+    case DEP_PUSH:  // beacon pushed out (coils off: the gearbox holds the rack)
       coilsOff();
-      depState = DEP_PAUSE;
-      pauseStart = millis();
+      beaconsDeposited++;
+      saveCount();
+      Serial.printf("# beacon deposited, total %lu\n", beaconsDeposited);
+      if (beaconsDeposited % DEPOSITS_PER_RETRACT == 0) {
+        depState = DEP_PAUSE;  // let the beacon drop, then pull the rack back to its start
+        pauseStart = millis();
+      } else {
+        depState = DEP_IDLE;
+      }
       break;
     case DEP_PAUSE:
       if (millis() - pauseStart >= DEPOSIT_PAUSE_MS) {
-        stepsLeft = -pushSteps;
+        stepsLeft = -rackSteps(RETRACT_TURNS);
         depState = DEP_RETRACT;
       }
       break;
     case DEP_RETRACT:
       coilsOff();  // no holding current between deposits (the coils heat up)
       depState = DEP_IDLE;
-      beaconsDeposited++;
-      Serial.printf("# beacon deposited, total %lu\n", beaconsDeposited);
+      Serial.println("# rack back at its start");
       break;
     case DEP_JOG:
       coilsOff();
       depState = DEP_IDLE;
       Serial.println("# jog done");
+      break;
+    case DEP_IDLE:
+      if (depositsQueued > 0) {
+        depositsQueued--;
+        startDeposit();
+      }
       break;
     default:
       break;
@@ -451,8 +481,11 @@ void handleLine(char *s) {
     rawMode = true;
     lastCmd = millis();
   } else if (s[0] == 'B') {
-    float turns;
-    startDeposit(sscanf(s + 1, "%f", &turns) == 1 ? turns : DEPOSIT_TURNS);
+    startDeposit();
+  } else if (s[0] == 'N' && sscanf(s + 1, "%d", &l) == 1 && l >= 0) {
+    beaconsDeposited = l;
+    saveCount();
+    Serial.printf("# beacon count set to %lu\n", beaconsDeposited);
   } else if (s[0] == 'M' && sscanf(s + 1, "%d", &l) == 1) {
     if (depState == DEP_IDLE) {
       stepsLeft = DEPOSIT_INVERT ? -l : l;  // + always pushes the rack out
@@ -529,6 +562,9 @@ void setup() {
   espnowSetup();
   for (int i = 0; i < 4; i++) pinMode(STEP_PINS[i], OUTPUT);
   coilsOff();
+  prefs.begin("living_map", false);
+  beaconsDeposited = prefs.getULong("beacons", 0);
+  Serial.printf("# beacons deposited so far %lu\n", beaconsDeposited);
   lastLoop = millis();
 }
 
