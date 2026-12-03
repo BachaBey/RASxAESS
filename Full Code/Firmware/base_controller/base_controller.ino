@@ -46,9 +46,9 @@ const int ENC_R_A = 18;
 const int ENC_R_B = 19;
 
 // Directions: a positive command must give positive counts on the same track (checked 2026-12-03)
-const bool LEFT_MOTOR_INVERT  = true;
+const bool LEFT_MOTOR_INVERT  = false;
 const bool RIGHT_MOTOR_INVERT = true;
-const bool LEFT_ENC_INVERT    = true;
+const bool LEFT_ENC_INVERT    = false;
 const bool RIGHT_ENC_INVERT   = true;
 
 // ---- Robot constants (CALIBRATE) ----
