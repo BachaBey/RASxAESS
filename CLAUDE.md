@@ -51,9 +51,9 @@ Full Code/
   **two BTS7960 (IBT-2)** drivers, one per motor (battery → 10 A fuse → B+/B−, motor on M+/M−,
   logic VCC on ESP32 3.3 V, R_EN+L_EN tied, R_IS/L_IS unused); the L298N was removed.
 - **ESP32 pins**: left BTS EN 25, RPWM 26, LPWM 27; right BTS EN 14, RPWM 33, LPWM 32 (20 kHz);
-  encoders left A/B 16/17, right A/B 18/19 (encoders powered at 3.3 V). Invert flags (both motors
-  inverted, right encoder inverted) were redone for the BTS wiring: the motor on 25/26/27 (left)
-  reads its encoder on 16/17, the one on 14/33/32 (right) on 18/19; direction test all OK.
+  encoders left A/B 16/17, right A/B 18/19 (encoders powered at 3.3 V). Invert flags for the BTS
+  wiring: left motor not inverted, right motor inverted, left encoder not inverted, right encoder
+  inverted (direction test all OK, 2026-12-03).
 - **IMU GY-521 (MPU-6050)** on ESP32 I2C SDA 21 / SCL 22, AD0 to GND, mounted flat Z-up. No
   magnetometer: to get north/ψ add a **GY-271 (QMC5883L/HMC5883L)** on the same I2C bus (recommended,
   not bought yet), away from motors; calibrate hard/soft iron; Tunisia declination about +3–4° E.
