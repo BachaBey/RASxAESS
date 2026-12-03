@@ -1,4 +1,4 @@
-// Living Map - base controller (ESP32 + L298N + 2x 25GA-370 with Hall encoders)
+// Living Map - base controller (ESP32 + 2x BTS7960 + 2x 25GA-370 with Hall encoders)
 // The Raspberry Pi sends track speed targets over the USB serial link, the ESP32 runs one PID
 // speed loop per track and streams the encoder counts back for odometry.
 //
@@ -29,13 +29,14 @@
 #include <esp_now.h>
 #include <esp_wifi.h>
 
-// ---- L298N pins ----
-const int ENA = 25;  // left track PWM
-const int IN1 = 26;
-const int IN2 = 27;
-const int ENB = 14;  // right track PWM
-const int IN3 = 33;
-const int IN4 = 32;
+// ---- BTS7960 pins (same ESP32 pins the L298N used: ENA->EN, IN1/IN3->RPWM, IN2/IN4->LPWM) ----
+// Each driver: R_EN and L_EN joined on one pin, RPWM = forward PWM, LPWM = reverse PWM, VCC on 3.3 V.
+const int EN_L   = 25;
+const int RPWM_L = 26;
+const int LPWM_L = 27;
+const int EN_R   = 14;
+const int RPWM_R = 33;
+const int LPWM_R = 32;
 
 // ---- Encoder pins ----
 const int ENC_L_A = 18;
@@ -55,7 +56,7 @@ const float COUNTS_PER_METER_RIGHT = 831.0;  // measured 2026-11-07 with a 1 m h
 const float MAX_SPEED_MM_S   = 300.0;   // track speed at PWM 255 on the ground (measured, assembled robot)
 
 // ---- Speed loop ----
-const int PWM_FREQ = 1000;
+const int PWM_FREQ = 20000;  // BTS7960: 20 kHz, above hearing
 const int PWM_RES  = 8;
 const unsigned long LOOP_MS = 20;         // 50 Hz
 const unsigned long CMD_TIMEOUT_MS = 500;
@@ -63,7 +64,7 @@ const float KF = 255.0 / MAX_SPEED_MM_S;  // feed-forward: PWM per mm/s
 const float KP = 0.15;                    // PWM per mm/s of error
 const float KI = 0.6;                     // PWM per (mm/s * s) of accumulated error
 const float I_LIMIT = 150.0;              // max PWM contributed by the integral term (heavy robot)
-const int PWM_MIN = 170;                  // below this the assembled robot does not move (weight + L298N drop)
+const int PWM_MIN = 170;                  // below this the assembled robot did not move with the L298N: retune for the BTS7960
 // Turning in place makes both tracks skid sideways: on the heavy robot it needs far more power
 // than driving straight, so opposite track commands get a much higher floor.
 const int TURN_PWM_MIN = 220;
@@ -81,7 +82,11 @@ const int GYRO_CAL_SAMPLES = 200;                     // 2 s at 100 Hz
 void pwmAttach(int pin) { ledcAttach(pin, PWM_FREQ, PWM_RES); }
 void pwmWrite(int pin, int duty) { ledcWrite(pin, duty); }
 #else
-int pwmChannel(int pin) { return pin == ENA ? 0 : 1; }
+int pwmChannel(int pin) {
+  const int pins[] = {RPWM_L, LPWM_L, RPWM_R, LPWM_R};
+  for (int c = 0; c < 4; c++) if (pins[c] == pin) return c;
+  return 0;
+}
 void pwmAttach(int pin) {
   ledcSetup(pwmChannel(pin), PWM_FREQ, PWM_RES);
   ledcAttachPin(pin, pwmChannel(pin));
@@ -103,7 +108,7 @@ void IRAM_ATTR isrRight() {
 }
 
 struct Track {
-  int pwmPin, inA, inB;
+  int enPin, fwdPin, revPin;
   bool invert;
   float countsPerMeter;
   float target;    // mm/s
@@ -112,8 +117,8 @@ struct Track {
   long lastCount;
 };
 
-Track left  = {ENA, IN1, IN2, LEFT_MOTOR_INVERT, COUNTS_PER_METER_LEFT, 0, 0, 0, 0};
-Track right = {ENB, IN3, IN4, RIGHT_MOTOR_INVERT, COUNTS_PER_METER_RIGHT, 0, 0, 0, 0};
+Track left  = {EN_L, RPWM_L, LPWM_L, LEFT_MOTOR_INVERT, COUNTS_PER_METER_LEFT, 0, 0, 0, 0};
+Track right = {EN_R, RPWM_R, LPWM_R, RIGHT_MOTOR_INVERT, COUNTS_PER_METER_RIGHT, 0, 0, 0, 0};
 
 bool imuOk = false;
 float gyroBias[3] = {0, 0, 0};  // raw LSB
@@ -126,9 +131,9 @@ int lineLen = 0;
 void setMotor(const Track &t, int pwm) {
   if (t.invert) pwm = -pwm;
   pwm = constrain(pwm, -255, 255);
-  digitalWrite(t.inA, pwm > 0 ? HIGH : LOW);
-  digitalWrite(t.inB, pwm < 0 ? HIGH : LOW);
-  pwmWrite(t.pwmPin, abs(pwm));
+  // One half-bridge drives, the other stays low; both low = brake
+  pwmWrite(t.fwdPin, pwm > 0 ? pwm : 0);
+  pwmWrite(t.revPin, pwm < 0 ? -pwm : 0);
 }
 
 void readCounts(long &l, long &r) {
@@ -363,12 +368,14 @@ void readSerial() {
 void setup() {
   Serial.begin(115200);
 
-  pinMode(IN1, OUTPUT);
-  pinMode(IN2, OUTPUT);
-  pinMode(IN3, OUTPUT);
-  pinMode(IN4, OUTPUT);
-  pwmAttach(ENA);
-  pwmAttach(ENB);
+  pwmAttach(RPWM_L);
+  pwmAttach(LPWM_L);
+  pwmAttach(RPWM_R);
+  pwmAttach(LPWM_R);
+  pinMode(EN_L, OUTPUT);
+  pinMode(EN_R, OUTPUT);
+  digitalWrite(EN_L, HIGH);  // drivers enabled; the PWM pins decide what the motors do
+  digitalWrite(EN_R, HIGH);
   stopAll();
 
   pinMode(ENC_L_A, INPUT_PULLUP);
