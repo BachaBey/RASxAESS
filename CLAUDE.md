@@ -34,7 +34,7 @@ the beacon / ESP-NOW network firmware and the PEB (not in this repository yet).
 ```
 3D/                     SolidWorks parts/assemblies + STL/3MF print files (chassis, tracks, beacon magazine, PEB stack)
 3D Final/               the parts actually on the robot (STL + SLDPRT by function, README with evidence)
-Beacon_Deposit/         stepper.py: 28BYJ-48 test for the beacon magazine (Raspberry Pi GPIO 17,18,27,22)
+Beacon_Deposit/         stepper.py: early 28BYJ-48 test on the Pi GPIO (superseded: the stepper is now on the ESP32)
 Full Code/
   Computer Vision/      victim_fire_demo.py (YOLOv8n-pose victims + liveness, HSV/YCrCb fire), weights
   Firmware/             ESP32 sketches (PlatformIO and Arduino IDE): base_controller (robot), motor_test
@@ -54,6 +54,12 @@ Full Code/
   encoders left A/B 16/17, right A/B 18/19 (encoders powered at 3.3 V). Invert flags for the BTS
   wiring: left motor not inverted, right motor inverted, left encoder not inverted, right encoder
   inverted (direction test all OK, 2026-12-03).
+- **Beacon deposit**: 28BYJ-48 (5 V) on its ULN2003 board, IN1..IN4 = ESP32 GPIO 13, 23, 4, 5,
+  powered from the ESP32's 5V/VIN pin (no other 5 V supply on the robot). Two coils on, or holding
+  the rack with the coils on, browned out the ESP32: the firmware uses one coil at a time (wave
+  drive) and switches the coils off whenever the rack is not moving. One deposit = 1 turn out
+  (2048 steps, ~5 s; one full turn is what a beacon needs), 0.3 s pause, 1 turn back. Verified
+  2026-12-03.
 - **IMU GY-521 (MPU-6050)** on ESP32 I2C SDA 21 / SCL 22, AD0 to GND, mounted flat Z-up. No
   magnetometer: to get north/ψ add a **GY-271 (QMC5883L/HMC5883L)** on the same I2C bus (recommended,
   not bought yet), away from motors; calibrate hard/soft iron; Tunisia declination about +3–4° E.
@@ -75,7 +81,12 @@ Full Code/
   forward at different speeds) barely rotate the robot, and pivoting on one stopped track does not
   move it: navigation must turn in place. Speed loop for the BTS (floor sweep with the open-loop
   `W <pwmL> <pwmR>` command): straight breakaway PWM 125 then running floor 85, slope 0.18 PWM per
-  mm/s; turning in place breakaway 240 then 220. Straight speed now within ~15 % of the request.
+  mm/s. Turning in place through ROS (0.8 rad/s = ±80 mm/s per track) stalled and kicked ("turns in
+  blocks") and smeared the map, so the firmware now **pulses** turns in place (TURN_PWM for part of
+  each cycle, then a stop; defaults 255 / 900 ms / 350 ms on / 250 mm/s full, tunable live with `K`).
+  **Not tuned yet**: the battery was down to 3.3 V/cell (9.9 V) during the tests and even full PWM
+  barely turned. Charge to 12.6 V first, then tune with `K` (2 s turns, gyro). Straight speed is
+  within ~15 % of the request. The LiDAR is not mirrored (scan rotation matches the gyro).
 - IMU reconnected and working (2026-12-03: `# imu found`, `# espnow ready on channel 1`). The EKF uses the gyro only for
   heading: fusing the encoder turn rate made straight driving read as a 22° turn and smeared the map.
 - **Tracks slip ~40 %** on the floor (54 cm of track for 31 cm of real travel), so encoder distance
@@ -87,8 +98,10 @@ Full Code/
 **ESP32 `Firmware/base_controller`** (PlatformIO env `base_controller`, core 2.0.17): per-track PID
 speed loop (feed-forward + PI, deadband PWM_MIN 110), 500 ms command watchdog, encoders, MPU-6050 at
 50 Hz with 2 s gyro calibration at boot. Serial 115200 protocol:
-`V <l_mm_s> <r_mm_s>`, `S`, `R`, `G` in; `E <t> <encL> <encR> <vL> <vR>`, `I <t> <gx gy gz mrad/s> <ax ay az mm/s²>`,
-`# status` out. Also `T` (map tile) / `P` (pose) lines → **MAP_TILE (0x05) / POSE (0x06) ESP-NOW
+`V <l_mm_s> <r_mm_s>`, `S`, `R`, `G`, `B [turns]` (deposit a beacon), `M <steps>` (jog the rack,
++ = out), `W <pwmL> <pwmR>` (open-loop PWM), `K <pwm> <cycle> <on> <full>` (turn pulses) in; `E <t> <encL> <encR> <vL> <vR>`, `I <t> <gx gy gz mrad/s> <ax ay az mm/s²>`,
+`# status` out (`# beacon deposited, total N` after a deposit). Keys **b** in `serial_drive.py`
+and `drive_ros.sh` deposit a beacon; from ROS publish `B` on `/esp32_tx`. Also `T` (map tile) / `P` (pose) lines → **MAP_TILE (0x05) / POSE (0x06) ESP-NOW
 broadcast frames** on Wi-Fi channel 1, TTL 8 (built, compiled, **not yet tested on hardware**).
 
 **Raspberry Pi** (`~/living_map`, venv `.venv` with pyserial): `RaspberryPi/serial_drive.py` drives
