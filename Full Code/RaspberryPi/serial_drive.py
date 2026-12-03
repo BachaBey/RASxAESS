@@ -146,7 +146,7 @@ def run_keyboard(esp, speed):
     direction = (0, 0)
     old_settings = termios.tcgetattr(sys.stdin)
     tty.setcbreak(sys.stdin.fileno())
-    print('z/q/s/d move, space stop, +/- speed, r zero, c recalibrate gyro (keep still), x quit')
+    print('z/q/s/d move, space stop, +/- speed, b deposit beacon, r zero, c recalibrate gyro (keep still), x quit')
     try:
         while True:
             if select.select([sys.stdin], [], [], 0)[0]:
@@ -162,6 +162,8 @@ def run_keyboard(esp, speed):
                 elif key == 'r':
                     esp.serial.write(b'R\n')
                     esp.yaw = 0.0
+                elif key == 'b':
+                    esp.serial.write(b'B\n')  # deposit a beacon (stepper pushes the rack)
                 elif key == 'c':
                     direction = (0, 0)
                     esp.serial.write(b'G\n')  # the ESP32 stops the motors and measures the bias for 2 s

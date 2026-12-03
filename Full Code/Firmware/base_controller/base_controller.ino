@@ -5,6 +5,9 @@
 // Protocol (ASCII lines, 115200 baud, '\n' or '\r' ends a line):
 //   Pi -> ESP32   V <left_mm_s> <right_mm_s>   target speed of each track (signed, mm/s)
 //                 W <pwm_left> <pwm_right>     open-loop PWM -255..255 (calibration only)
+//                 K <pwm> <cycle_ms> <min_on_ms> <full_mm_s>  turning-in-place pulses (tuning)
+//                 B [turns]                    deposit one beacon (stepper pushes the rack, pulls it back)
+//                 M <steps>                    jog the beacon rack (+ push / - pull, 2048 steps = 1 turn)
 //                 S                            stop now
 //                 R                            reset encoder counts
 //                 G                            recalibrate the gyro bias (robot must be still)
@@ -12,7 +15,7 @@
 //                 P <x_cm> <y_cm> <yaw_cdeg> <t_s>  Writer pose -> POSE frame on the beacon network
 //   ESP32 -> Pi   E <t_ms> <enc_left> <enc_right> <vel_left_mm_s> <vel_right_mm_s>   at 50 Hz
 //                 I <t_ms> <gx> <gy> <gz> <ax> <ay> <az>   at 50 Hz, gyro in mrad/s, accel in mm/s^2
-//                 # <text>                     status messages (IMU found / missing / calibrated)
+//                 # <text>                     status messages (IMU, deposit start / beacon deposited)
 // The motors stop if no V command arrives for CMD_TIMEOUT_MS (Pi crashed, cable pulled).
 //
 // Calibrate COUNTS_PER_METER_LEFT/RIGHT: in RaspberryPi/serial_drive.py press 'z', push the robot
@@ -64,21 +67,42 @@ const unsigned long LOOP_MS = 20;         // 50 Hz
 const unsigned long CMD_TIMEOUT_MS = 500;
 // Feed-forward = deadband + slope (BTS7960 floor sweep 2026-12-03, assembled robot, 12 V):
 //   straight: starts at PWM ~130, 150 -> ~25 cm/s, 170 -> ~37 cm/s of track  => ~5.5 mm/s per PWM
-//   turning in place: nothing below 210; 210 turns left but not right; 220 turns both ways
+//   turning in place: nothing below 210; 210 turns left but not right; 220-240 turn both ways
 const float KF = 0.18;                    // feed-forward: PWM per mm/s above the deadband
 const float KP = 0.15;                    // PWM per mm/s of error
 const float KI = 0.6;                     // PWM per (mm/s * s) of accumulated error
 const float I_LIMIT = 150.0;              // max PWM contributed by the integral term (heavy robot)
 const int PWM_MIN = 125;                  // straight-driving deadband (BTS7960)
-// Turning in place makes both tracks skid sideways: on the heavy robot it needs far more power
-// than driving straight, so opposite track commands get a much higher floor.
-const int TURN_PWM_MIN = 240;  // BTS7960: breakaway for turning in place (both directions)
 // Once a track moves, much less PWM keeps it moving (PWM 125 from rest ran at ~230 mm/s):
-// the breakaway floors above only apply while the track is (nearly) stopped.
+// PWM_MIN only applies while the track is (nearly) stopped.
 const int PWM_RUN_MIN = 85;
-const int TURN_RUN_MIN = 220;
+// Turning in place makes both tracks skid sideways: it needs PWM ~220-240 and then turns at one
+// speed only (~60-95 deg/s), and a speed loop around it stalls and kicks ("turns in blocks").
+// So turning in place is pulsed: both tracks at TURN_PWM for part of each TURN_CYCLE_MS, then
+// stopped. The on-time follows the requested track speed (TURN_FULL_MM_S = always on); the pause
+// in each cycle also gives SLAM still scans.
+// Defaults; "K <pwm> <cycle_ms> <min_on_ms> <full_mm_s>" changes them until the next reset.
+int TURN_PWM = 255;
+unsigned long TURN_CYCLE_MS = 900;
+unsigned long TURN_MIN_ON_MS = 350;  // shorter bursts do not break the tracks free
+float TURN_FULL_MM_S = 250.0;
 const float MOVING_MM_S = 40.0;           // track counts as moving above this measured speed
 const float VEL_FILTER = 0.5;             // low-pass on the measured speed, 0..1
+
+// ---- Beacon deposit: 28BYJ-48 stepper on its ULN2003 board, the pinion pushes a rack ----
+// "B" pushes one beacon out (push DEPOSIT_TURNS, short pause, pull the rack back);
+// "B <turns>" the same with another push length; "M <steps>" jogs the rack (calibration, +/-).
+const int STEP_PINS[4] = {13, 23, 4, 5};  // ULN2003 IN1, IN2, IN3, IN4
+const int STEPS_PER_TURN = 2048;          // full step, 1:64 gearbox
+// The stepper is powered from the ESP32's 5V pin (USB from the Pi): two coils on, or holding the
+// rack with the coils on, browned out the ESP32 (2026-12-03). So one coil at a time (wave drive,
+// about half the current, ~70 % of the torque) and coils off whenever the rack is not moving:
+// the 1:64 gearbox holds it. Set false for two-coil drive if the rack lacks force.
+const bool STEP_WAVE = true;
+float DEPOSIT_TURNS = 1.0;                // rack push per beacon: CALIBRATE with "M <steps>"
+const bool DEPOSIT_INVERT = true;         // checked 2026-12-03: + steps pulled the rack in
+const unsigned long STEP_US = 2500;       // 2.5 ms per step = ~12 rpm (the 28BYJ-48 skips above ~15)
+const unsigned long DEPOSIT_PAUSE_MS = 300;
 
 // ---- IMU (MPU-6050) ----
 const int IMU_SDA = 21;
@@ -154,6 +178,7 @@ void readCounts(long &l, long &r) {
 }
 
 bool turningInPlace = false;  // tracks commanded in opposite directions (set each loop)
+bool turnBurst = false;       // turning in place: true during the powered part of the cycle
 // Calibration: "W <pwmL> <pwmR>" drives the motors open loop (no speed loop, same 500 ms watchdog)
 bool rawMode = false;
 int rawPwmL = 0, rawPwmR = 0;
@@ -169,15 +194,19 @@ void updateTrack(Track &t, long count, float dt) {
     return;
   }
 
+  float sign = t.target > 0 ? 1.0 : -1.0;
+  if (turningInPlace) {
+    t.integral = 0;
+    setMotor(t, turnBurst ? (int)(sign * TURN_PWM) : 0);
+    return;
+  }
+
   float error = t.target - t.velocity;
   t.integral = constrain(t.integral + KI * error * dt, -I_LIMIT, I_LIMIT);
-  // Deadband + slope feed-forward; turning in place runs at the breakaway PWM (it only has one speed)
-  float sign = t.target > 0 ? 1.0 : -1.0;
+  // Deadband + slope feed-forward, with the breakaway PWM only while the track is stopped
   bool moving = t.velocity * sign > MOVING_MM_S;
-  int floorPwm = turningInPlace ? (moving ? TURN_RUN_MIN : TURN_PWM_MIN)
-                                : (moving ? PWM_RUN_MIN : PWM_MIN);
-  float ff = turningInPlace ? floorPwm : floorPwm + KF * fabs(t.target);
-  float pwm = sign * ff + KP * error + t.integral;
+  int floorPwm = moving ? PWM_RUN_MIN : PWM_MIN;
+  float pwm = sign * (floorPwm + KF * fabs(t.target)) + KP * error + t.integral;
 
   // Never ask for less than the PWM that actually moves the track
   if (pwm * sign < floorPwm) pwm = sign * floorPwm;
@@ -255,6 +284,72 @@ void sendImu(unsigned long now) {
                 (int)(a[0] / ACCEL_LSB_PER_M_S2 * 1000),
                 (int)(a[1] / ACCEL_LSB_PER_M_S2 * 1000),
                 (int)(a[2] / ACCEL_LSB_PER_M_S2 * 1000));
+}
+
+const uint8_t COILS_FULL[4][4] = {{1, 1, 0, 0}, {0, 1, 1, 0}, {0, 0, 1, 1}, {1, 0, 0, 1}};
+const uint8_t COILS_WAVE[4][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}};
+enum DepositState { DEP_IDLE, DEP_PUSH, DEP_PAUSE, DEP_RETRACT, DEP_JOG };
+DepositState depState = DEP_IDLE;
+long stepsLeft = 0;          // signed steps still to do in the current move
+long pushSteps = 0;
+int coilPhase = 0;
+unsigned long lastStepUs = 0, pauseStart = 0;
+unsigned long beaconsDeposited = 0;
+
+void coilsOff() {
+  for (int i = 0; i < 4; i++) digitalWrite(STEP_PINS[i], LOW);
+}
+
+void startDeposit(float turns) {
+  if (depState != DEP_IDLE) {
+    Serial.println("# deposit busy");
+    return;
+  }
+  pushSteps = (long)(turns * STEPS_PER_TURN) * (DEPOSIT_INVERT ? -1 : 1);
+  stepsLeft = pushSteps;
+  depState = DEP_PUSH;
+  Serial.printf("# deposit start, push %ld steps\n", pushSteps);
+}
+
+// Called on every loop pass: one step when it is due, never blocks
+void stepperUpdate() {
+  if (stepsLeft != 0) {
+    unsigned long nowUs = micros();
+    if (nowUs - lastStepUs < STEP_US) return;
+    lastStepUs = nowUs;
+    int dir = stepsLeft > 0 ? 1 : -1;
+    coilPhase = (coilPhase + dir + 4) % 4;
+    for (int i = 0; i < 4; i++)
+      digitalWrite(STEP_PINS[i], (STEP_WAVE ? COILS_WAVE : COILS_FULL)[coilPhase][i]);
+    stepsLeft -= dir;
+    return;
+  }
+  switch (depState) {
+    case DEP_PUSH:  // rack fully out: leave it a moment so the beacon drops (coils off, gearbox holds)
+      coilsOff();
+      depState = DEP_PAUSE;
+      pauseStart = millis();
+      break;
+    case DEP_PAUSE:
+      if (millis() - pauseStart >= DEPOSIT_PAUSE_MS) {
+        stepsLeft = -pushSteps;
+        depState = DEP_RETRACT;
+      }
+      break;
+    case DEP_RETRACT:
+      coilsOff();  // no holding current between deposits (the coils heat up)
+      depState = DEP_IDLE;
+      beaconsDeposited++;
+      Serial.printf("# beacon deposited, total %lu\n", beaconsDeposited);
+      break;
+    case DEP_JOG:
+      coilsOff();
+      depState = DEP_IDLE;
+      Serial.println("# jog done");
+      break;
+    default:
+      break;
+  }
 }
 
 void stopAll() {
@@ -355,6 +450,26 @@ void handleLine(char *s) {
     rawPwmR = constrain(r, -255, 255);
     rawMode = true;
     lastCmd = millis();
+  } else if (s[0] == 'B') {
+    float turns;
+    startDeposit(sscanf(s + 1, "%f", &turns) == 1 ? turns : DEPOSIT_TURNS);
+  } else if (s[0] == 'M' && sscanf(s + 1, "%d", &l) == 1) {
+    if (depState == DEP_IDLE) {
+      stepsLeft = DEPOSIT_INVERT ? -l : l;  // + always pushes the rack out
+      depState = DEP_JOG;
+    } else {
+      Serial.println("# deposit busy");
+    }
+  } else if (s[0] == 'K') {
+    int pwm, cyc, on, full;
+    if (sscanf(s + 1, "%d %d %d %d", &pwm, &cyc, &on, &full) == 4 && cyc > 0 && full > 0) {
+      TURN_PWM = constrain(pwm, 0, 255);
+      TURN_CYCLE_MS = cyc;
+      TURN_MIN_ON_MS = on;
+      TURN_FULL_MM_S = full;
+    }
+    Serial.printf("# turn pwm %d cycle %lu ms min on %lu ms full %.0f mm/s\n", TURN_PWM, TURN_CYCLE_MS,
+                  TURN_MIN_ON_MS, TURN_FULL_MM_S);
   } else if (s[0] == 'S') {
     rawMode = false;
     stopAll();
@@ -412,11 +527,14 @@ void setup() {
 
   imuSetup();
   espnowSetup();
+  for (int i = 0; i < 4; i++) pinMode(STEP_PINS[i], OUTPUT);
+  coilsOff();
   lastLoop = millis();
 }
 
 void loop() {
   readSerial();
+  stepperUpdate();
 
   unsigned long now = millis();
   if (now - lastLoop < LOOP_MS) return;
@@ -430,7 +548,15 @@ void loop() {
 
   long l, r;
   readCounts(l, r);
+  bool wasTurning = turningInPlace;
   turningInPlace = left.target * right.target < 0;
+  if (turningInPlace) {
+    static unsigned long turnStart = 0;
+    if (!wasTurning) turnStart = now;  // start every turn with a burst
+    float duty = max(fabs(left.target), fabs(right.target)) / TURN_FULL_MM_S;
+    unsigned long onMs = constrain((unsigned long)(duty * TURN_CYCLE_MS), TURN_MIN_ON_MS, TURN_CYCLE_MS);
+    turnBurst = (now - turnStart) % TURN_CYCLE_MS < onMs;
+  }
   if (rawMode) {
     left.target = right.target = 0;
     updateTrack(left, l, dt);   // keeps the speed measurement up to date (and zeroes the loop)
