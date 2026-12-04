@@ -23,7 +23,7 @@ slam_toolbox:
     min_laser_range: 0.12
     max_laser_range: 12.0
     minimum_time_interval: 0.2
-    transform_timeout: 0.5          # map -> odom is stamped scan time + this; must cover the gap between scans
+    transform_timeout: 1.0          # map -> odom is stamped scan time + this; must cover the gap between scans
     tf_buffer_duration: 30.0
     stack_size_to_use: 40000000
     enable_interactive_mode: false
