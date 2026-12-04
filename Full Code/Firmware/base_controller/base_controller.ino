@@ -84,9 +84,12 @@ const int PWM_RUN_MIN = 85;
 // stopped. The on-time follows the requested track speed (TURN_FULL_MM_S = always on); the pause
 // in each cycle also gives SLAM still scans.
 // Defaults; "K <pwm> <cycle_ms> <min_on_ms> <full_mm_s>" changes them until the next reset.
-int TURN_PWM = 255;
-unsigned long TURN_CYCLE_MS = 900;
-unsigned long TURN_MIN_ON_MS = 350;  // shorter bursts do not break the tracks free
+// Measured 2026-12-04 (charged battery, 2 s turns at the Nav2 rate): pulses were unreliable (one
+// burst in two did not break the tracks free), continuous PWM 230 turned both ways (~78 deg/s),
+// 215 and below stalled turning right. So the default is continuous (min on = cycle) at 235.
+int TURN_PWM = 235;
+unsigned long TURN_CYCLE_MS = 1000;
+unsigned long TURN_MIN_ON_MS = 1000;  // = cycle: always on
 float TURN_FULL_MM_S = 250.0;
 const float MOVING_MM_S = 40.0;           // track counts as moving above this measured speed
 const float VEL_FILTER = 0.5;             // low-pass on the measured speed, 0..1

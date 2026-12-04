@@ -38,6 +38,7 @@ class FrontierExplorer(Node):
         self.blacklist_radius = self.declare_parameter('blacklist_radius', 0.4).value  # m
         self.empty_rounds_to_finish = self.declare_parameter('empty_rounds_to_finish', 3).value
         self.return_home = self.declare_parameter('return_home', True).value
+        self.reached_tolerance = self.declare_parameter('reached_tolerance', 0.6).value  # m
 
         self.map = None
         self.blacklist = []       # (x, y) goals already reached or that failed
@@ -79,7 +80,7 @@ class FrontierExplorer(Node):
             if elapsed > self.goal_timeout:
                 self.say(f'Goal {self.goal_xy[0]:.2f}, {self.goal_xy[1]:.2f} took too long, abandoning it')
                 self.blacklist.append(self.goal_xy)
-                if self.goal_handle != 'pending':
+                if not isinstance(self.goal_handle, str):  # a real handle ('pending' = not answered yet)
                     self.goal_handle.cancel_goal_async()
                 self.goal_handle = None
             return
@@ -211,7 +212,13 @@ class FrontierExplorer(Node):
     def on_goal_done(self, future):
         status = future.result().status
         if status == GoalStatus.STATUS_SUCCEEDED:
-            self.say('Frontier reached')
+            # In a dry run Nav2 reported success while the robot had not moved: check the distance
+            robot = self.robot_xy()
+            dist = math.hypot(robot[0] - self.goal_xy[0], robot[1] - self.goal_xy[1]) if robot else None
+            if dist is not None and dist > self.reached_tolerance:
+                self.say(f'Nav2 says reached but the robot is {dist:.2f} m from the goal: abandoning it')
+            else:
+                self.say('Frontier reached')
             self.blacklist.append(self.goal_xy)  # if it is still a frontier, the LiDAR cannot see it
         elif status != GoalStatus.STATUS_CANCELED:
             self.say(f'Could not reach the frontier (status {status}), abandoning it')
